@@ -38,7 +38,7 @@ check off.
 | DNS intercepted | With recursion: the network answers in place of the name servers ([restricted networks](./restricted-networks.md)), for `upstream_down_for`. | critical | `upstream_down_for` |
 | One upstream failing | At least half of at least 20 queries to it failed, for `upstream_failing_for` (5m), while others answer. | warning | `upstream_failing_for` |
 | Many SERVFAIL | SERVFAIL is at least `servfail_ratio` (5%) of at least `servfail_min_queries` (500) answers, for `servfail_for` (5m). Answers refused for DNSSEC are not counted here. Critical from 50%. | warning | `servfail_*` |
-| Slow answers | The 95th percentile response time of queries not in the cache exceeds `latency_p95` (500ms), over at least `latency_min_queries` (100), for `latency_for` (5m). Cached answers are excluded: they would hide a slow upstream. | warning | `latency_*` |
+| Slow answers | The 95th percentile response time of queries not in the cache (estimated from response-time buckets) exceeds `latency_p95` (500ms), over at least `latency_min_queries` (100), for `latency_for` (5m). Cached answers are excluded: they would hide a slow upstream. | warning | `latency_*` |
 | DNSSEC failures | At least `dnssec_failures` (100) answers refused for failing validation. The message names the domains; see the DNSSEC page. | warning | `dnssec_failures` |
 | Clock wrong | With recursion: the root's DNSSEC signatures show this machine's clock is more than about a day off (a machine without a battery-backed clock started with an old time), so signed answers fail. Says by how much. | critical | |
 | Exit not answering | With private locality: an exit stopped answering ([private locality](./private-locality.md)) and is left out for now, for 2 minutes. Its clients get this server's own answers meanwhile; it is tried again on its own. | warning | |
@@ -48,6 +48,7 @@ check off.
 | Block list not updated | A list could not be downloaded; its previous copy stays in use. | warning | |
 | Cluster configuration refused | A follower cannot apply the primary's configuration (docs/cluster.md). | warning | |
 | Anycast withdrawn | The route has been withdrawn for a minute because the health checks fail. | critical | |
+| Anycast degraded | A protocol this node listens on (DoT, DoH, DoQ…) has not answered its check for a minute while the route stays announced (docs/cluster.md). | warning | |
 | Node offline | A follower stopped checking in with its primary. | critical | `nodes` |
 
 **Newly seen domains** (with `[nod]` on and `nod.alert`) are not a

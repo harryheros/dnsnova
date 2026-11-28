@@ -7,13 +7,16 @@
 
 export function guides(info, { h, copyrow }) {
   const doh = info.doh || "", dot = info.dot && !info.dot.includes(":") ? info.dot : "";
-  const ip = (info.plain || [])[0] || "";
+  // an IPv4 and an IPv6 address, where there are: settings take one of each
+  const v4 = (info.plain || []).find((a) => !a.includes(":")) || "", v6 = (info.plain || []).find((a) => a.includes(":")) || "";
+  const ip = v4 || v6;
   const prof = info.profile === undefined ? "" : info.profile;
   const step = (...kids) => h("li", null, ...kids);
   const bare = (el) => (el ? h("li", { class: "bare" }, el) : null);
   const path = (...p) => h("span", { class: "path" }, p.join(" › "));
   const ol = (...kids) => h("ol", { class: "steps-list" }, ...kids);
   const ipRow = ip ? bare(copyrow("DNS server", ip)) : null;
+  const ipRows = [v4, v6].filter(Boolean).map((a) => bare(copyrow(v4 && v6 && a === v6 ? "DNS server (IPv6)" : "DNS server", a)));
   const list = [];
 
   // Android: Private DNS when there is DNS over TLS on 853, otherwise the
@@ -35,14 +38,16 @@ export function guides(info, { h, copyrow }) {
       step("iPhone and iPad: ", path("Settings", "Profile Downloaded"), ", then Install."),
       step("Mac: ", path("System Settings", "Privacy & Security", "Profiles"), ", then Install."),
       step("The profile is unsigned. Your device may display \u201cUnverified.\u201d It only sets DNS; remove it there at any time."))]
-    : [ol(step("iPhone and iPad: ", path("Settings", "Wi-Fi"), ", tap ⓘ next to your network, then ", path("Configure DNS", "Manual"), " and add:"), ipRow,
-      step("Mac: ", path("System Settings", "Network", "Wi-Fi or Ethernet", "Details", "DNS"), ", then + and the same address."),
+    : [ol(step("iPhone and iPad: ", path("Settings", "Wi-Fi"), ", tap ⓘ next to your network, then ", path("Configure DNS", "Manual"), " and add:"), ...ipRows,
+      step("Mac: ", path("System Settings", "Network", "Wi-Fi or Ethernet", "Details", "DNS"), ", then + and the same ", ipRows.length > 1 ? "addresses." : "address."),
       (doh || dot) ? step("For encrypted DNS on Apple devices, turn on the public status page: it offers a profile to download.") : null)]]);
 
   list.push(["Windows", [ol(
     step("Open ", path("Settings", "Network & internet", "Wi-Fi or Ethernet", "Hardware properties"), "."),
-    step("Next to DNS server assignment choose ", h("strong", null, "Edit"), ", then Manual, and turn on IPv4."),
+    step("Next to DNS server assignment choose ", h("strong", null, "Edit"), ", then Manual, and turn on ", v4 || !v6 ? "IPv4." : "IPv6."),
     ip ? bare(copyrow("Preferred DNS", ip)) : step("Preferred DNS: this server's IP address."),
+    v4 && v6 ? step("Turn on IPv6 too, with Preferred DNS:") : null,
+    v4 && v6 ? bare(copyrow("Preferred DNS (IPv6)", v6)) : null,
     doh ? step("DNS over HTTPS: ", h("strong", null, "On (manual template)"), ", with:") : step("Save."),
     doh ? bare(copyrow("Template", doh)) : null,
     step("Windows 11; on Windows 10, use Control Panel › Network adapter › IPv4 properties."))]]);
@@ -60,8 +65,8 @@ export function guides(info, { h, copyrow }) {
     step("Devices pick it up when they reconnect, or after a restart."))]]);
 
   list.push(["Linux", [ol(
-    ip && dot ? step("systemd-resolved, encrypted: in /etc/systemd/resolved.conf set ", h("code", null, `DNS=${ip}#${dot}`), " and ", h("code", null, "DNSOverTLS=yes"), ".")
-      : ip ? step("systemd-resolved: in /etc/systemd/resolved.conf set ", h("code", null, `DNS=${ip}`), ".") : null,
+    ip && dot ? step("systemd-resolved, encrypted: in /etc/systemd/resolved.conf set ", h("code", null, "DNS=" + [v4, v6].filter(Boolean).map((a) => `${a}#${dot}`).join(" ")), " and ", h("code", null, "DNSOverTLS=yes"), ".")
+      : ip ? step("systemd-resolved: in /etc/systemd/resolved.conf set ", h("code", null, "DNS=" + [v4, v6].filter(Boolean).join(" ")), ".") : null,
     step("Then: ", h("code", null, "sudo systemctl restart systemd-resolved"), "."),
     info.dot ? bare(copyrow("DoT", info.dot)) : null,
     info.doq ? bare(copyrow("DoQ", info.doq)) : null,

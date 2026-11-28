@@ -171,6 +171,7 @@ func TestArchiveCompressesLeftoverDays(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
 		t.Fatal("a file that is not the archive's was removed")
 	}
+	a.scans.Wait()
 }
 
 func TestArchiveOffDeletesFiles(t *testing.T) {

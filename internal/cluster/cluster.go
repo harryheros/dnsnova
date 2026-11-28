@@ -132,9 +132,11 @@ type Report struct {
 	Overrides []string `json:"overrides,omitempty"`
 	Status    string   `json:"status"`            // ok, unhealthy or setup, as /healthz
 	Anycast   string   `json:"anycast,omitempty"` // announced or withdrawn, when anycast is on
-	CertUntil int64    `json:"cert_until,omitempty"`
-	Uptime    int64    `json:"uptime"`   // seconds
-	Interval  int64    `json:"interval"` // seconds between syncs
+	// AnycastDegraded: the protocols failing their check (the route stays)
+	AnycastDegraded []string `json:"anycast_degraded,omitempty"`
+	CertUntil       int64    `json:"cert_until,omitempty"`
+	Uptime          int64    `json:"uptime"`   // seconds
+	Interval        int64    `json:"interval"` // seconds between syncs
 	// Alerts are the node's alerts that have fired: the primary sends
 	// the notifications for the whole cluster.
 	Alerts []alert.Condition `json:"alerts,omitempty"`

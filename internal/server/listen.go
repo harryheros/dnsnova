@@ -681,6 +681,12 @@ func (s *Server) handleMetrics(w http.ResponseWriter, _ *http.Request) {
 			announced = 1
 		}
 		fmt.Fprintf(w, "# HELP dnsnova_anycast_announced 1 while this node announces its anycast route.\n# TYPE dnsnova_anycast_announced gauge\ndnsnova_anycast_announced %d\n", announced)
+		if ch := s.AnycastChecks(); ch != nil {
+			fmt.Fprintf(w, "# HELP dnsnova_anycast_protocol_up 1 while the protocol answers this node's own check (every 30 seconds).\n# TYPE dnsnova_anycast_protocol_up gauge\n")
+			for _, p := range ch.Protocols {
+				fmt.Fprintf(w, "dnsnova_anycast_protocol_up{protocol=%q} %d\n", p.Protocol, map[bool]int{false: 0, true: 1}[p.OK])
+			}
+		}
 	}
 	fmt.Fprintf(w, "# TYPE dnsnova_upstream_queries_total counter\n")
 	for _, u := range st.group.Members() {
@@ -769,6 +775,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	}
 	if st.cfg.Anycast.Enabled {
 		out["anycast"] = s.anycastState()
+		if d := s.anycastDegraded(); len(d) > 0 {
+			out["anycast_degraded"] = d
+		}
 	}
 	json.NewEncoder(w).Encode(out)
 }

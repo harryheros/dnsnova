@@ -38,16 +38,17 @@ func TestMain(m *testing.M) {
 
 // fake is a Backend over a real configuration file.
 type fake struct {
-	mu        sync.Mutex
-	store     *config.Store
-	snap      *config.Snapshot
-	failApply error
-	cleared   int
-	qlog      *insight.QueryLog
-	archive   *insight.Archive
-	nod       *insight.NOD
-	alerts    alert.Secrets
-	recursion bool
+	mu            sync.Mutex
+	store         *config.Store
+	snap          *config.Snapshot
+	failApply     error
+	cleared       int
+	qlog          *insight.QueryLog
+	archive       *insight.Archive
+	nod           *insight.NOD
+	alerts        alert.Secrets
+	recursion     bool
+	anycastChecks *AnycastChecks
 }
 
 func (f *fake) Version() string                   { return "test" }
@@ -56,10 +57,11 @@ func (f *fake) Report(time.Duration) stats.Report { return stats.Report{} }
 func (f *fake) Tops(time.Duration) Tops {
 	return Tops{Domains: []insight.Entry{{Name: "example.com", Count: 9}}}
 }
-func (f *fake) QueryLog() *insight.QueryLog { return f.qlog }
-func (f *fake) Archive() *insight.Archive   { return f.archive }
-func (f *fake) Dnstap() dnstap.State        { return dnstap.State{} }
-func (f *fake) Anycast() string             { return "" }
+func (f *fake) QueryLog() *insight.QueryLog   { return f.qlog }
+func (f *fake) Archive() *insight.Archive     { return f.archive }
+func (f *fake) Dnstap() dnstap.State          { return dnstap.State{} }
+func (f *fake) Anycast() string               { return "" }
+func (f *fake) AnycastChecks() *AnycastChecks { return f.anycastChecks }
 func (f *fake) NOD() (insight.NODState, []insight.NewDomain, bool) {
 	if f.nod == nil {
 		return insight.NODState{}, nil, false
@@ -1002,7 +1004,7 @@ func TestStatusFeatures(t *testing.T) {
 		return e.do(e.c, "GET", "/api/v1/status", nil).body["features"].(map[string]any)
 	}
 	f := features()
-	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs locality locality_exits cluster anycast local_forward local_records")
+	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs locality locality_exits cluster anycast anycast_degraded local_forward local_records")
 	if len(f) != len(want) {
 		t.Fatalf("features: %v", f)
 	}
@@ -1165,5 +1167,43 @@ func TestTraceSubnet(t *testing.T) {
 	}
 	if r := e.do(e.c, "POST", "/api/v1/tools/trace", map[string]string{"name": "example.com"}); r.code != 200 || r.body["subnet"] != nil {
 		t.Fatalf("no subnet: %d %s", r.code, r.raw)
+	}
+}
+
+// On a follower a change is refused as such, not as a change made
+// elsewhere: reloading would not help.
+func TestFollowerChangeIsNotAConflict(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	e.b.failApply = config.ErrFollower
+	h := e.do(e.c, "GET", "/api/v1/config", nil).body["hash"].(string)
+	r := e.do(e.c, "PATCH", "/api/v1/config", map[string]any{"hash": h, "set": map[string]any{"cache.size": 5000}})
+	if r.code != http.StatusConflict || r.body["follower"] != true || r.body["hash"] != nil {
+		t.Fatalf("%d %s", r.code, r.raw)
+	}
+	e.b.failApply = nil
+	h = e.do(e.c, "GET", "/api/v1/config", nil).body["hash"].(string)
+	r = e.do(e.c, "PATCH", "/api/v1/config", map[string]any{"hash": "stale" + h, "set": map[string]any{"cache.size": 5000}})
+	if r.code != http.StatusConflict || r.body["follower"] != nil || r.body["hash"] == nil {
+		t.Fatalf("a conflict: %d %s", r.code, r.raw)
+	}
+}
+
+// GET /status carries the anycast checks of every protocol, and the
+// overview's count of those failing.
+func TestStatusAnycastChecks(t *testing.T) {
+	e := newEnv(t)
+	e.setup()
+	if r := e.do(e.c, "GET", "/api/v1/status", nil); r.body["anycast_checks"] != nil {
+		t.Fatalf("anycast off: %v", r.body["anycast_checks"])
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	e.b.anycastChecks = &AnycastChecks{Checked: now, Every: 30, Protocols: []ProtocolCheck{
+		{Protocol: "udp", OK: true, Since: now}, {Protocol: "doh", OK: false, Since: now}}}
+	r := e.do(e.c, "GET", "/api/v1/status", nil)
+	ch, _ := r.body["anycast_checks"].(map[string]any)
+	ps, _ := ch["protocols"].([]any)
+	if len(ps) != 2 || ch["every"] != float64(30) || r.body["features"].(map[string]any)["anycast_degraded"] != float64(1) {
+		t.Fatalf("%s", r.raw)
 	}
 }

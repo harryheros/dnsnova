@@ -151,3 +151,65 @@ func TestAnycastProbeOverTCP(t *testing.T) {
 		t.Fatal("TCP probe passed with the listener closed")
 	}
 }
+
+// Without plain DNS or DNS over TLS, the anycast check asks over DNS over
+// HTTPS, and over DNS over QUIC; a closed listener fails it.
+func TestAnycastProbeOverHTTPSAndQUIC(t *testing.T) {
+	q := startQUIC(t, "")
+	addr, useTLS, path := q.probeDoHAddr()
+	if !addr.IsValid() || !useTLS || path != "/dns-query" {
+		t.Fatalf("DoH probe address: %v %v %q", addr, useTLS, path)
+	}
+	if !probeDoH(t.Context(), addr, useTLS, path, false) {
+		t.Fatal("DoH probe of a running server failed")
+	}
+	if probeDoH(t.Context(), addr, useTLS, "/elsewhere", false) {
+		t.Fatal("DoH probe passed on a path that is not DoH")
+	}
+	qa := q.probeDoQAddr()
+	if !qa.IsValid() || !probeDoQ(t.Context(), qa) {
+		t.Fatalf("DoQ probe of a running server failed (%v)", qa)
+	}
+	q.Shutdown()
+	if probeDoH(t.Context(), addr, useTLS, path, false) || probeDoQ(t.Context(), qa) {
+		t.Fatal("probe passed with the listeners closed")
+	}
+}
+
+// Every protocol listened on is checked; one that stops answering makes
+// the node degraded (it does not withdraw the route), with since when.
+func TestAnycastProtocolChecks(t *testing.T) {
+	q := startQUIC(t, "")
+	if q.AnycastChecks() != nil {
+		t.Fatal("checks before the first")
+	}
+	q.anycastProtocols(t.Context())
+	ch := q.AnycastChecks()
+	got := map[string]bool{}
+	for _, p := range ch.Protocols {
+		got[p.Protocol] = p.OK
+	}
+	for _, p := range []string{"udp", "tcp", "doh", "doq"} {
+		if !got[p] {
+			t.Fatalf("%s not checked or failing: %+v", p, ch.Protocols)
+		}
+	}
+	if d := q.anycastDegraded(); len(d) != 0 || ch.Every != 30 {
+		t.Fatalf("degraded %v every %d", d, ch.Every)
+	}
+	// DoQ stops answering
+	q.mu.Lock()
+	for _, l := range q.doq {
+		l.tr.Close()
+	}
+	q.mu.Unlock()
+	q.anycastProtocols(t.Context())
+	if d := q.anycastDegraded(); len(d) != 1 || d[0] != "doq" {
+		t.Fatalf("degraded %v", d)
+	}
+	for _, p := range q.AnycastChecks().Protocols {
+		if p.Protocol == "doq" && (p.OK || !p.Since.After(ch.Checked.Add(-time.Second))) {
+			t.Fatalf("doq: %+v", p)
+		}
+	}
+}

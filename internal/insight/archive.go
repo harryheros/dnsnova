@@ -30,9 +30,19 @@ import (
 // Names are written as in a zone file: bytes that are not printable, and
 // backslashes, as \DDD. The files are plain text, so grep, zgrep and log
 // shippers read them as they are.
+//
+// Whether whole client addresses are kept applies to queries written from
+// then on: turning it off does not rewrite the files written before, which
+// keep their addresses until they are deleted. So that what is on disk is
+// stated as it is, the last day written with whole addresses is kept in the
+// file .full-ip in the directory (empty: none on disk), and found by
+// reading the files once when it is missing (an archive from before 2.0.1).
 
 // ArchiveDir is the directory under data_dir.
 const ArchiveDir = "querylog"
+
+// fullMarker names the file with the last day written with whole addresses.
+const fullMarker = ".full-ip"
 
 // archiveQueue is how many queries may wait for the writer; beyond it,
 // queries are dropped from the archive (and counted), never delayed.
@@ -62,16 +72,29 @@ type Archive struct {
 	errs    atomic.Uint64
 	lastErr atomic.Pointer[string]
 	now     func() time.Time
+	// fullLast: the last day written with whole client addresses ("" for
+	// none), once known (fullKnown); a scan of the files finds it when the
+	// marker is missing (scanning: the directory being scanned)
+	fullLast  string
+	fullKnown bool
+	scanWant  string        // a directory to scan, for Run to start
+	scanning  string        // the directory being scanned
+	scanErr   string        // the last scan could not read a file (tried again hourly)
+	scanKick  chan struct{} // to Run: a scan is wanted
+	scans     sync.WaitGroup
+	stopping  atomic.Bool // Run is ending: a scan gives up
 }
 
 // NewArchive returns a stopped archive; Configure turns it on.
 func NewArchive() *Archive {
-	return &Archive{ch: make(chan Query, archiveQueue), now: time.Now}
+	return &Archive{ch: make(chan Query, archiveQueue), now: time.Now, scanKick: make(chan struct{}, 1)}
 }
 
 // Run writes queued queries until ctx is done, flushing every second and
 // removing old files every hour.
 func (a *Archive) Run(ctx context.Context) {
+	a.stopping.Store(false)
+	a.startScan()
 	flush := time.NewTicker(time.Second)
 	defer flush.Stop()
 	sweep := time.NewTicker(time.Hour)
@@ -80,6 +103,8 @@ func (a *Archive) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			a.stopping.Store(true)
+			a.scans.Wait()
 			a.drain()
 			a.mu.Lock()
 			a.closeLocked()
@@ -99,6 +124,8 @@ func (a *Archive) Run(ctx context.Context) {
 			a.mu.Unlock()
 		case <-sweep.C:
 			a.Sweep()
+		case <-a.scanKick:
+			a.startScan()
 		}
 	}
 }
@@ -142,14 +169,187 @@ func (a *Archive) drain() {
 // files; fewer days delete the files past them.
 func (a *Archive) Configure(s ArchiveSettings) {
 	a.mu.Lock()
+	wasFull := a.on.Load() && a.set.FullIP
 	if s.Dir != a.set.Dir || s.Days <= 0 {
 		a.closeLocked()
+		a.fullLast, a.fullKnown, a.scanErr = "", false, ""
 	}
 	a.set = s
 	a.full.Store(s.FullIP)
-	a.on.Store(s.Days > 0 && s.Dir != "")
+	on := s.Days > 0 && s.Dir != ""
+	a.on.Store(on)
+	scan := false
+	if on {
+		if !a.fullKnown && a.scanning != s.Dir && a.scanWant != s.Dir {
+			if day, ok := readMarker(s.Dir); ok {
+				a.fullLast, a.fullKnown = day, true
+			} else if files, _ := a.files(s.Dir); len(files) == 0 {
+				a.fullKnown = true // nothing written yet
+				writeMarker(s.Dir, a.fullLast)
+			} else {
+				a.scanWant, scan = s.Dir, true
+			}
+		}
+		// whole addresses are written today, or were until now (and queries
+		// queued with them are written now)
+		if s.FullIP || wasFull {
+			a.noteFullLocked(a.now().UTC().Format(time.DateOnly))
+		}
+	}
 	a.mu.Unlock()
+	if scan { // Run starts it, and waits for it when it ends
+		select {
+		case a.scanKick <- struct{}{}:
+		default:
+		}
+	}
 	a.Sweep()
+}
+
+// startScan starts the scan wanted, if any, in the background.
+func (a *Archive) startScan() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	dir := a.scanWant
+	if dir == "" || a.scanning != "" || dir != a.set.Dir {
+		return
+	}
+	a.scanWant, a.scanning = "", dir
+	a.scans.Add(1)
+	go func() { defer a.scans.Done(); a.scanFull(dir) }()
+}
+
+// noteFullLocked records that day has whole client addresses on disk.
+func (a *Archive) noteFullLocked(day string) {
+	if day > a.fullLast {
+		a.fullLast = day
+		if a.fullKnown {
+			writeMarker(a.set.Dir, day)
+		}
+	}
+}
+
+// readMarker reads the marker: a day, or empty for none. A marker that is
+// missing or unreadable is not known (ok false): the files are read again.
+func readMarker(dir string) (day string, ok bool) {
+	b, err := os.ReadFile(filepath.Join(dir, fullMarker))
+	if err != nil {
+		return "", false
+	}
+	day = strings.TrimSpace(string(b))
+	if day == "" {
+		return "", true
+	}
+	if _, err := time.Parse(time.DateOnly, day); err != nil {
+		return "", false
+	}
+	return day, true
+}
+
+// writeMarker replaces the marker atomically: a crash leaves the old one
+// or the new one, never part of either.
+func writeMarker(dir, day string) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, fullMarker+".tmp")
+	if err := os.WriteFile(tmp, []byte(day+"\n"), 0o600); err != nil {
+		os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, filepath.Join(dir, fullMarker)); err != nil {
+		os.Remove(tmp)
+	}
+}
+
+// scanFull finds the last day with whole client addresses in the files of
+// an archive that has no marker, reading them newest first and stopping
+// at the first such address.
+func (a *Archive) scanFull(dir string) {
+	found, done, failed := "", true, ""
+	files, err := a.files(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		done, failed = false, err.Error()
+	}
+	for _, f := range files {
+		if !done || (found != "" && f.Day <= found) {
+			break
+		}
+		full, err := a.hasFullAddress(dir, f)
+		switch {
+		case errors.Is(err, errScanStopped):
+			done = false // read again at the next start
+		case err != nil:
+			done, failed = false, f.Name+": "+err.Error() // not known: never taken as none
+		case full:
+			found = f.Day
+		}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.scanning == dir {
+		a.scanning = ""
+	}
+	if a.set.Dir != dir || !a.on.Load() {
+		return
+	}
+	if failed != "" {
+		a.scanErr = failed
+	}
+	if !done {
+		return
+	}
+	if found > a.fullLast {
+		a.fullLast = found
+	}
+	a.fullKnown, a.scanErr = true, ""
+	writeMarker(dir, a.fullLast)
+}
+
+var errScanStopped = errors.New("stopped")
+
+// hasFullAddress reports whether a day's file has a query with a whole
+// client address: shortened ones end in ".x" (IPv4) or are a network
+// (IPv6). A plain file compressed meanwhile is read compressed; a file
+// deleted meanwhile has none. Any other failure to read it is an error.
+func (a *Archive) hasFullAddress(dir string, af ArchiveFile) (bool, error) {
+	f, err := os.Open(filepath.Join(dir, af.Name))
+	if errors.Is(err, os.ErrNotExist) && !af.Gzip {
+		af.Gzip = true
+		f, err = os.Open(filepath.Join(dir, af.Day+".tsv.gz"))
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	var r io.Reader = f
+	if af.Gzip {
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			return false, err
+		}
+		defer zr.Close()
+		r = zr
+	}
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for n := 0; sc.Scan(); n++ {
+		if n%4096 == 0 && a.stopping.Load() {
+			return false, errScanStopped
+		}
+		_, rest, ok := strings.Cut(sc.Text(), "\t")
+		if !ok {
+			continue
+		}
+		client, _, _ := strings.Cut(rest, "\t")
+		if client != "" && !strings.HasSuffix(client, ".x") && !strings.Contains(client, "/") {
+			return true, nil
+		}
+	}
+	return false, sc.Err()
 }
 
 // On reports whether queries are being archived.
@@ -201,6 +401,9 @@ func (a *Archive) writeLocked(q Query) {
 			return
 		}
 		a.f, a.w, a.day = f, bufio.NewWriterSize(f, 64<<10), day
+		if a.full.Load() {
+			a.noteFullLocked(day)
+		}
 		if prev != "" && prev < day {
 			go a.compress(prev)
 		}
@@ -331,8 +534,35 @@ func (a *Archive) Sweep() {
 		}
 	}
 	if !on {
+		os.Remove(filepath.Join(s.Dir, fullMarker))
 		os.Remove(s.Dir) // only if empty
+		return
 	}
+	// the last file with whole addresses deleted: none are on disk now
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.set.Dir == s.Dir && !a.fullKnown && a.scanning == "" && a.scanWant == "" {
+		a.scanWant = s.Dir // a scan that failed: tried again
+		select {
+		case a.scanKick <- struct{}{}:
+		default:
+		}
+	}
+	if a.set.Dir == s.Dir && a.fullKnown && a.fullLast != "" && !a.set.FullIP && !a.hasDayLocked(a.fullLast) {
+		a.fullLast = ""
+		writeMarker(s.Dir, "")
+	}
+}
+
+// hasDayLocked reports whether a file of day or an earlier one is on disk.
+func (a *Archive) hasDayLocked(day string) bool {
+	files, _ := a.files(a.set.Dir)
+	for _, f := range files {
+		if f.Day <= day {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *Archive) writing(day string) bool {
@@ -409,30 +639,54 @@ func (a *Archive) OpenFile(name string) (*os.File, error) {
 
 // ArchiveState describes the archive.
 type ArchiveState struct {
-	On      bool   `json:"on"`
-	Days    int    `json:"days"`
-	FullIP  bool   `json:"full_ip"`
-	Written uint64 `json:"written"` // since the start
-	Dropped uint64 `json:"dropped"` // the writer could not keep up
-	Errors  uint64 `json:"errors"`
-	LastErr string `json:"last_error,omitempty"`
-	Bytes   int64  `json:"bytes"` // on disk
-	Files   int    `json:"files"`
+	On     bool `json:"on"`
+	Days   int  `json:"days"`
+	FullIP bool `json:"full_ip"` // queries are written with whole client addresses
+	// FullIPOnDisk: files on disk have whole client addresses, being
+	// written now or kept from before full_ip was turned off; FullIPUntil
+	// is then the day the last of those is deleted ("" while full_ip is on)
+	FullIPOnDisk bool   `json:"full_ip_on_disk"`
+	FullIPUntil  string `json:"full_ip_until,omitempty"`
+	// FullIPCheck: with full_ip off, the files from before the marker are
+	// "checking" (read once after an upgrade) or "failed" (one could not be
+	// read; tried again hourly): until then, whole addresses may be on disk
+	FullIPCheck string `json:"full_ip_check,omitempty"`
+	Written     uint64 `json:"written"` // since the start
+	Dropped     uint64 `json:"dropped"` // the writer could not keep up
+	Errors      uint64 `json:"errors"`
+	LastErr     string `json:"last_error,omitempty"`
+	Bytes       int64  `json:"bytes"` // on disk
+	Files       int    `json:"files"`
 }
 
 // State describes the archive now.
 func (a *Archive) State() ArchiveState {
 	a.mu.Lock()
-	s := a.set
+	s, last, known, scanErr := a.set, a.fullLast, a.fullKnown, a.scanErr
 	a.mu.Unlock()
 	st := ArchiveState{On: a.on.Load(), Days: s.Days, FullIP: s.FullIP && a.on.Load(),
 		Written: a.written.Load(), Dropped: a.dropped.Load(), Errors: a.errs.Load()}
+	st.FullIPOnDisk = st.FullIP
 	if p := a.lastErr.Load(); p != nil {
 		st.LastErr = *p
 	}
 	for _, f := range a.Files() {
 		st.Bytes += f.Size
 		st.Files++
+		if st.On && !st.FullIP && last != "" && f.Day <= last {
+			st.FullIPOnDisk = true
+		}
+	}
+	if st.FullIPOnDisk && !st.FullIP {
+		if d, err := time.Parse(time.DateOnly, last); err == nil {
+			st.FullIPUntil = d.AddDate(0, 0, s.Days).Format(time.DateOnly)
+		}
+	}
+	if st.On && !st.FullIP && !known && st.Files > 0 {
+		st.FullIPCheck = "checking"
+		if scanErr != "" {
+			st.FullIPCheck = "failed"
+		}
 	}
 	return st
 }

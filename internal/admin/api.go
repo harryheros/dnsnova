@@ -303,52 +303,69 @@ func (a *Admin) status(w http.ResponseWriter, r *http.Request, c *call) {
 		"retention":      cfg.Stats.Retention,
 		"serves_dns":     cfg.ServesDNS(),
 		"privacy": map[string]any{
-			"query_log":            ql.On || arch.On,
-			"query_log_full_ip":    (ql.On && ql.FullIP) || (arch.On && arch.FullIP),
-			"archive_full_ip":      arch.On && arch.FullIP,                        // on disk, apart from a live capture in memory
-			"query_log_days":       arch.Days * boolInt(arch.On),                  // kept on disk; 0: not kept
-			"query_export":         a.b.Dnstap().On,                               // sent to a log collector (dnstap)
-			"client_ip_upstream":   false,                                         // clients' addresses are never sent on
-			"client_subnet":        ecsShown(cfg),                                 // the one fixed ecs.address sent instead, or ""
-			"locality":             cfg.Locality.Enabled && cfg.Recursion.Enabled, // private locality: answers for where clients are, nothing sent
-			"telemetry":            false,
-			"zero_rtt":             false,
-			"private_ptr_answered": true,
+			"query_log":             ql.On || arch.On,
+			"query_log_full_ip":     (ql.On && ql.FullIP) || (arch.On && arch.FullIP),
+			"archive_full_ip":       arch.On && arch.FullIPOnDisk,                  // on disk, apart from a live capture in memory
+			"archive_full_ip_until": arch.FullIPUntil,                              // no longer written; on disk until then
+			"archive_full_ip_check": arch.FullIPCheck,                              // "checking", "failed": not known yet
+			"query_log_days":        arch.Days * boolInt(arch.On),                  // kept on disk; 0: not kept
+			"query_export":          a.b.Dnstap().On,                               // sent to a log collector (dnstap)
+			"client_ip_upstream":    false,                                         // clients' addresses are never sent on
+			"client_subnet":         ecsShown(cfg),                                 // the one fixed ecs.address sent instead, or ""
+			"locality":              cfg.Locality.Enabled && cfg.Recursion.Enabled, // private locality: answers for where clients are, nothing sent
+			"telemetry":             false,
+			"zero_rtt":              false,
+			"private_ptr_answered":  true,
 		},
-		"features": a.features(cfg),
-		"warnings": nonNil(snap.Warnings),
+		"features":       a.features(cfg),
+		"anycast_checks": a.b.AnycastChecks(),
+		"warnings":       nonNil(snap.Warnings),
 	})
 }
 
 // features says which of the server's features are on, for the overview's
 // list of them (each links to where it is turned on).
+// anycastDegraded counts the protocols failing their anycast check.
+func (a *Admin) anycastDegraded() int {
+	n := 0
+	if ch := a.b.AnycastChecks(); ch != nil {
+		for _, p := range ch.Protocols {
+			if !p.OK {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 func (a *Admin) features(c *config.Config) map[string]any {
 	return map[string]any{
-		"recursion":      c.Recursion.Enabled,
-		"dnssec":         c.Recursion.Enabled && c.Recursion.DNSSEC,
-		"fallback":       c.Recursion.Enabled && c.Recursion.Fallback,
-		"upstreams":      len(c.Upstream.Primary) + len(c.Upstream.Fallback),
-		"filter":         c.Filter.Enabled,
-		"groups":         len(c.Clients.Groups),
-		"rebinding":      c.Local.RebindingProtection,
-		"cookies":        c.Server.Cookies,
-		"rrl":            c.Limits.RRLRate > 0,
-		"name_cookies":   c.Recursion.Enabled && c.Recursion.Cookies,
-		"nod":            c.NOD.Enabled,
-		"alerts":         c.Alerts.Enabled,
-		"status_page":    c.Status.Enabled,
-		"query_days":     c.Log.QueryDays,
-		"dnstap":         c.Dnstap.Target != "",
-		"prefetch":       c.Cache.Prefetch,
-		"persist":        c.PersistCache(),
-		"serve_stale":    c.Cache.ServeStale > 0,
-		"ecs":            ecsShown(c),
-		"locality":       c.Locality.Enabled && c.Recursion.Enabled,
-		"locality_exits": len(c.Locality.Exits),
-		"cluster":        c.Cluster.Role,
-		"anycast":        a.b.Anycast(),
-		"local_forward":  len(c.Local.Forward),
-		"local_records":  len(c.Local.Records),
+		"recursion":        c.Recursion.Enabled,
+		"dnssec":           c.Recursion.Enabled && c.Recursion.DNSSEC,
+		"fallback":         c.Recursion.Enabled && c.Recursion.Fallback,
+		"upstreams":        len(c.Upstream.Primary) + len(c.Upstream.Fallback),
+		"filter":           c.Filter.Enabled,
+		"groups":           len(c.Clients.Groups),
+		"rebinding":        c.Local.RebindingProtection,
+		"cookies":          c.Server.Cookies,
+		"rrl":              c.Limits.RRLRate > 0,
+		"name_cookies":     c.Recursion.Enabled && c.Recursion.Cookies,
+		"nod":              c.NOD.Enabled,
+		"alerts":           c.Alerts.Enabled,
+		"status_page":      c.Status.Enabled,
+		"query_days":       c.Log.QueryDays,
+		"dnstap":           c.Dnstap.Target != "",
+		"prefetch":         c.Cache.Prefetch,
+		"persist":          c.PersistCache(),
+		"serve_stale":      c.Cache.ServeStale > 0,
+		"ecs":              ecsShown(c),
+		"locality":         c.Locality.Enabled && c.Recursion.Enabled,
+		"locality_exits":   len(c.Locality.Exits),
+		"cluster":          c.Cluster.Role,
+		"anycast":          a.b.Anycast(),
+		"anycast_degraded": a.anycastDegraded(),
+		"local_forward":    len(c.Local.Forward),
+		"local_records":    len(c.Local.Records),
 	}
 }
 
@@ -849,7 +866,8 @@ func (a *Admin) write(w http.ResponseWriter, c *call, snap *config.Snapshot, src
 	nsnap, err := a.b.ApplyConfig(src, snap.Hash)
 	switch {
 	case errors.Is(err, config.ErrFollower):
-		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
+		// told apart from a conflict: reloading does not help here
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "follower": true})
 		return
 	case errors.Is(err, config.ErrConflict):
 		cur := a.b.Snapshot()

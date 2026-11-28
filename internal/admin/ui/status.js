@@ -127,21 +127,28 @@ async function runCheck(info, box) {
     img.onload = img.onerror = () => { clearTimeout(timer); done(); };
     img.src = `https://${t}.check.${info.domain}/dnsnova-check.png`;
   });
-  let r = { seen: false };
+  let r = { seen: false }, read = false;
   for (let i = 0; i < 3 && !r.seen; i++) {
     if (i) await new Promise((x) => setTimeout(x, 800));
-    try { r = await (await fetch("/check/" + t, { cache: "no-store" })).json(); } catch (e) { /* retry */ }
+    try {
+      const res = await fetch("/check/" + t, { cache: "no-store" });
+      const j = res.ok ? await res.json() : null;
+      if (j && typeof j.seen === "boolean") { r = j; read = true; } // anything else is no answer
+    } catch (e) { /* retry */ }
   }
   const again = h("button", { type: "button", class: "btn small", onclick: () => runCheck(info, box) }, "Check again");
   if (r.seen && /^(doh|doh3|dot|doq)$/.test(r.proto)) {
     fill(box, h("div", { class: "result ok" }, h("span", { class: "badge" }, line("check", 22)),
-      h("div", null, h("strong", null, "Yes, this device is using this server"), h("div", { class: "small" }, "Encrypted, over " + PROTO_NAMES[r.proto] + "."))), again);
+      h("div", null, h("strong", null, "This server received the test query"), h("div", { class: "small" }, "Encrypted, over " + PROTO_NAMES[r.proto] + "."))), again);
   } else if (r.seen) {
     fill(box, h("div", { class: "result warn" }, h("span", { class: "badge" }, line("alert", 22)),
-      h("div", null, h("strong", null, "Using this server, but unencrypted"), h("div", { class: "small" }, "Over " + PROTO_NAMES[r.proto] + ". Your network can read these queries. Switch to an encrypted address below."))), again);
+      h("div", null, h("strong", null, "This server received the test query, unencrypted"), h("div", { class: "small" }, "Over " + PROTO_NAMES[r.proto] + ". Your network can read these queries. Switch to an encrypted address below."))), again);
+  } else if (!read) { // the result could not be read: nothing is known about this device
+    fill(box, h("div", { class: "result warn" }, h("span", { class: "badge" }, line("alert", 22)),
+      h("div", null, h("strong", null, "This page could not verify the test query"), h("div", { class: "small" }, "It could not read the result from the server. Try again."))), again);
   } else {
     fill(box, h("div", { class: "result no" }, h("span", { class: "badge" }, line("x", 22)),
-      h("div", null, h("strong", null, "DNSNova did not receive the test query"), h("div", { class: "small" }, "This device\u2019s DNS queries are currently handled by another resolver."))),
+      h("div", null, h("strong", null, "This server did not receive the test query"), h("div", { class: "small" }, "Check this device\u2019s DNS settings and try again."))),
     h("ul", { class: "small muted hints" },
       h("li", null, "Just changed the setting? Give it a minute, or reconnect to the network."),
       h("li", null, "A VPN, iCloud Private Relay, or a browser\u2019s Secure DNS setting may affect which resolver handles it.")), again);
@@ -197,10 +204,16 @@ async function boot() {
     h("footer", { class: "dfoot" }, h("span", null, info.check ? "After changing the setting, check above that it works." : "Settings take effect within a minute."), h("span")));
 
   const privRows = [
-    ["Query logging", info.query_log ? (info.query_log_full_ip ? "On, full IP addresses" : "On, IP addresses masked") : "Off", info.query_log ? "warn" : "ok"],
+    ["Query logging", info.query_log ? (info.query_log_full_ip ? "On, full IP addresses" : "On, IP addresses masked")
+      : info.query_log_kept_until ? `Off; queries captured earlier are held in memory until ${new Date(info.query_log_kept_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false })}` : "Off",
+      info.query_log || info.query_log_kept_until ? "warn" : "ok"],
     ["Archived query retention", info.query_log_days ? `For ${info.query_log_days} ${info.query_log_days === 1 ? "day" : "days"}` : "Never", info.query_log_days ? "warn" : "ok"],
     ["dnstap export", info.query_export ? "On" : "Off", info.query_export ? "warn" : "ok"],
-    ["Source IP address on disk", info.query_log_days ? (info.archive_full_ip ? "Full, with archived queries" : "Masked, with archived queries") : "Never", info.query_log_days ? "warn" : "ok"],
+    ["Source IP address on disk", !info.query_log_days ? "Never"
+      : info.archive_full_ip_check === "checking" ? "Checking archived records"
+      : info.archive_full_ip_check === "failed" ? "Archived IP address status unavailable"
+      : info.archive_full_ip_until ? `Masked; queries archived earlier keep full addresses until ${info.archive_full_ip_until}`
+        : info.archive_full_ip ? "Full, with archived queries" : "Masked, with archived queries", info.query_log_days ? "warn" : "ok"],
     [info.recursion ? "Source IP address sent to name servers" : "Source IP address sent to upstream resolvers", "Never", "ok"],
     ...(info.client_subnet ? [["EDNS Client Subnet", "One fixed network for all clients", "ok"]] : []),
     ...(info.locality ? [["Client location", "Used only on this server, to select your response", "ok"]] : []),

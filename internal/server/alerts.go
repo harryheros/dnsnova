@@ -47,6 +47,7 @@ type alertState struct {
 	// node is offline, so they do not look resolved)
 	nodeAlerts map[string][]alert.Condition
 	enabled    bool
+	checked    time.Time // the last evaluation, with alerts on
 }
 
 type alertSample struct {
@@ -75,18 +76,19 @@ type alertInput struct {
 	recursion bool
 	// with recursion: "unreachable" (no name server answers) or
 	// "intercepted" (the network answers in their place), "" when fine
-	recState  string
-	fallback  bool // upstreams answer meanwhile
-	upstreams []upstreamWindow
-	failures  []recursor.Failure
-	certMode  string
-	cert      tlsmgr.Status
-	reloadErr string
-	lists     []filter.ListStatus
-	configErr string        // follower: the primary's configuration does not work here
-	anycast   string        // announced, withdrawn or "" (off)
-	clockOff  time.Duration // recursor.ClockOff
-	exitsDown []string      // private locality: exits not answering
+	recState        string
+	fallback        bool // upstreams answer meanwhile
+	upstreams       []upstreamWindow
+	failures        []recursor.Failure
+	certMode        string
+	cert            tlsmgr.Status
+	reloadErr       string
+	lists           []filter.ListStatus
+	configErr       string        // follower: the primary's configuration does not work here
+	anycast         string        // announced, withdrawn or "" (off)
+	anycastDegraded []string      // protocols failing their check
+	clockOff        time.Duration // recursor.ClockOff
+	exitsDown       []string      // private locality: exits not answering
 }
 
 func pct(f float64) string { return fmt.Sprintf("%.1f%%", f*100) }
@@ -254,7 +256,33 @@ func evaluate(in alertInput) []alert.Condition {
 		add(alert.Condition{Key: "anycast_withdrawn", Severity: alert.Critical, For: time.Minute,
 			Summary: "The anycast route is withdrawn: this node's health checks fail"})
 	}
+	if in.anycast == anycastAnnounced && len(in.anycastDegraded) > 0 {
+		names := make([]string, len(in.anycastDegraded))
+		for i, p := range in.anycastDegraded {
+			names[i] = protocolName(p)
+		}
+		add(alert.Condition{Key: "anycast_degraded", Severity: alert.Warning, For: time.Minute,
+			Summary: "Anycast: a protocol does not answer on this node, whose route stays announced",
+			Details: []string{strings.Join(names, ", ") + " not answering"}})
+	}
 	return out
+}
+
+// protocolName is a protocol as people call it.
+func protocolName(p string) string {
+	switch p {
+	case "udp":
+		return "DNS over UDP"
+	case "tcp":
+		return "DNS over TCP"
+	case "dot":
+		return "DoT"
+	case "doh":
+		return "DoH"
+	case "doq":
+		return "DoQ"
+	}
+	return p
 }
 
 // startAlerts makes the engine and starts the checks; they do nothing
@@ -292,6 +320,9 @@ func (s *Server) applyAlerts(c *config.Config) {
 	}
 	was := s.al.enabled
 	s.al.enabled = c.Alerts.Enabled
+	if !c.Alerts.Enabled {
+		s.al.checked = time.Time{}
+	}
 	var chs []alert.Channel
 	// a follower notifies nothing itself: its primary sends for it
 	if c.Alerts.Enabled && s.cl.run.Role != "follower" {
@@ -382,13 +413,16 @@ func (s *Server) alertTick(now time.Time) {
 	in.configErr = s.cl.configErr
 	s.cl.mu.Unlock()
 	if cfg.Anycast.Enabled {
-		in.anycast = s.anycastState()
+		in.anycast, in.anycastDegraded = s.anycastState(), s.anycastDegraded()
 	}
 	conds := evaluate(in)
 	if s.cl.run.Role == "primary" && cfg.Alerts.Nodes {
 		conds = append(conds, s.nodeConditions()...)
 	}
 	s.al.engine.Update(conds)
+	s.al.mu.Lock()
+	s.al.checked = now
+	s.al.mu.Unlock()
 }
 
 // nodeConditions are the followers' alerts, under their names, and the
@@ -470,6 +504,9 @@ func (s *Server) Alerts() admin.Alerts {
 	out := admin.Alerts{Role: s.cl.run.Role}
 	s.al.mu.Lock()
 	out.Enabled, out.Destinations = s.al.enabled, s.al.secrets.Show()
+	if out.Enabled {
+		out.Checked, out.Every = s.al.checked, int(alertEvery/time.Second)
+	}
 	s.al.mu.Unlock()
 	out.Channels = s.al.engine.Channels()
 	out.Active = s.al.engine.Active()

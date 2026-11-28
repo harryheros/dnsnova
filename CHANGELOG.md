@@ -4,6 +4,106 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.0.1 (2026-11-28)
+
+**Corrections from two reviews of 2.0.0.** The settings history,
+certificates when a change fails, what the pages say about stored client
+addresses, and many pages now work and read as they should. Nothing to
+change on upgrade.
+
+### Fixed
+
+- **The settings history keeps every version, in order.** More than ten
+  saves within a few milliseconds (a script, quick restores) could reuse
+  the name of a version just removed, so the new version sorted as the
+  oldest and was deleted. A version is now always named after the newest
+  one kept, also when the clock is set back.
+- **Certificates.** A change's certificate settings are now prepared first
+  (certificate files loaded and checked) and take effect only once its
+  listeners are open: a change that fails leaves the certificate in use
+  untouched, not even briefly without it, and files renewed later are
+  still picked up. A certificate requested for settings no longer in force
+  (certificate files or other names chosen while it was issued) is no
+  longer installed or stored; a request that fails after the challenge
+  settings changed no longer delays the new ones, which are tried at once.
+- **Archived client addresses are stated as they are.** Turning off
+  `log.query_full_ip` applies to queries written from then on: files
+  written before keep full addresses until they are deleted. The status
+  page, the overview, and the Query log now say so, with that day, instead
+  of "masked". An archive written by an earlier version is read once to
+  find them; until that is done, or when a file cannot be read (tried
+  again hourly), the pages say so rather than claim anything. A damaged
+  record of that state is read again, never taken as "none". Changing the
+  retention to fewer days, or to none, says before applying which files it
+  deletes. API: `archive.full_ip_on_disk`, `full_ip_until`, and
+  `full_ip_check`; `privacy.archive_full_ip_until` and `_check`; the same
+  on the status page.
+- **Anycast checks every protocol.** A node serving only DNS over HTTPS
+  or QUIC was announced on its health alone; it now asks its own listener,
+  as a node with plain DNS or DoT already did. Every protocol the node
+  listens on is also asked every 30 seconds: one that stops answering
+  leaves the route announced (a fault every node shares, such as an
+  expired certificate, would otherwise withdraw them all, plain DNS with
+  them) and marks the node *degraded*: on the Nodes page and the overview,
+  in `/healthz` (`anycast_degraded`), in the metrics
+  (`dnsnova_anycast_protocol_up`), and as the *Anycast degraded* alert.
+  API: `anycast_checks` and `features.anycast_degraded` in `GET /status`,
+  and `anycast_degraded` for each node in `GET /cluster`.
+- **Addresses for clients** (Settings › Addresses & encryption, and the
+  end of setup) come from the server, as on the status page and in the
+  setup guide: with ports other than the standard ones, DoH behind a
+  reverse proxy, and DoQ. Setup lists only addresses the server reported.
+  The setup guide no longer calls a DoQ-only server unreachable, and gives
+  devices an IPv6 address next to the IPv4 one where there is one.
+- **Pages belong to their visit.** A page left before its data came back
+  no longer draws, polls, or reloads: deleting the live capture, restoring
+  a version, saving the file, or an Apply finishing after the user moved
+  on no longer redraws the page then open, and a slow alerts card no longer
+  takes over the next page's polling. A settings page left while still
+  loading no longer takes over the unsaved-changes check of the next one,
+  and unsaved edits in the configuration file editor now count as unsaved
+  changes. Deleting the live capture no longer removes the top bar. A
+  setting opened from search or a link stays shown, with a note when the
+  other settings on the page leave it without effect.
+- **Cluster followers** show their settings read-only, and a change refused
+  there (settings, the file, a restore) says so (`409` with
+  `"follower": true`) instead of reporting a conflict. A follower that has
+  not synced yet says *Waiting for first sync*, not *Synced*.
+- **Setup.** Clearing the domain after entering one now skips encrypted
+  DNS, and leaving the configured domain as it is, or empty, keeps that
+  setup as it is (more names, certificate files, listeners), as the step
+  now says. DoH behind a reverse proxy counts as serving DNS. When the
+  result cannot be read back, setup says so instead of claiming that the
+  admin interface moved.
+- **Alerts.** The results of a test notification stay shown, and the
+  status says when the checks last ran, or that they stopped, with active
+  alerts too (`checked` and `every` in `GET /alerts`).
+- **Status page.** The check states what it observed: *This server
+  received the test query*, or did not, or *This page could not verify the
+  test query* when the result could not be read (an error answer is no
+  longer taken as a result). After a live capture stops, the page says
+  until when its queries are still held in memory
+  (`query_log_kept_until`).
+- **Other pages.** *Refresh blocklists* reports how many lists were
+  downloaded and which failed and kept their previous copy. *Compare
+  upstreams* with none configured says so, with the way to *Trace a
+  lookup*. *Trace a lookup* lists the exits as they are now. The DNSSEC
+  page says *No DNSSEC exceptions configured* and whether validation is
+  on. The upstreams tile says *none failing* rather than *all responding*,
+  since upstreams not yet asked count as healthy.
+
+### Changed
+
+- Wording: "select" instead of "tick"; the status page no longer concludes
+  that a device uses another resolver; forward zones are named where other
+  resolvers are otherwise ruled out, and the recursive mode says that the
+  cache and local records answer first; the newly observed domains page
+  says that recent first lookups are shown by name and can be sent as
+  alerts; the p95 help says the percentile is estimated from response-time
+  buckets (2.0.0 said "at least 5% are slower", which holds only
+  approximately); the README no longer says every setting is configured in
+  the interface (host-specific ones are in the file).
+
 ## 2.0.0 (2026-11-28)
 
 **A professional console for every capability.** Everything DNSNova runs

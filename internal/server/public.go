@@ -13,6 +13,7 @@ import (
 	"github.com/harryheros/dnsnova/internal/admin"
 	"github.com/harryheros/dnsnova/internal/config"
 	m "github.com/harryheros/dnsnova/internal/dnsmsg"
+	"github.com/harryheros/dnsnova/internal/insight"
 	"github.com/harryheros/dnsnova/internal/resolver"
 )
 
@@ -203,10 +204,15 @@ func (s *Server) PublicStatus() admin.PublicInfo {
 		info.Healthy = true
 	}
 	ql, arch := s.QLog.State(time.Now()), s.QArchive.State()
+	if !ql.On && ql.Count > 0 && !ql.Stopped.IsZero() {
+		until := ql.Stopped.Add(insight.QueryLogKeep)
+		info.QueryLogKeptUntil = &until
+	}
 	info.QueryLog, info.QueryLogFullIP = ql.On || arch.On, (ql.On && ql.FullIP) || (arch.On && arch.FullIP)
 	if arch.On {
 		// what is on disk is said apart from a live capture, held in memory
-		info.QueryLogDays, info.ArchiveFullIP = arch.Days, arch.FullIP
+		info.QueryLogDays, info.ArchiveFullIP, info.ArchiveFullIPUntil = arch.Days, arch.FullIPOnDisk, arch.FullIPUntil
+		info.ArchiveFullIPCheck = arch.FullIPCheck
 	}
 	info.QueryExport = s.Tap.On()
 	return info

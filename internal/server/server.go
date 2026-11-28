@@ -519,10 +519,11 @@ func (s *Server) Reload() error {
 	return s.Apply(snap)
 }
 
-// Apply switches to a loaded configuration: new listeners are opened first,
-// then the state is swapped, then removed listeners are closed. Cached
-// answers and statistics are kept. If it fails, nothing changes: the
-// certificate settings, set before the listeners, are put back too.
+// Apply switches to a loaded configuration: the certificate settings are
+// prepared (files loaded, nothing changed yet), new listeners are opened,
+// then the certificate and the state are swapped, then removed listeners
+// are closed. Cached answers and statistics are kept. If it fails, nothing
+// changes, the certificate in use included.
 func (s *Server) Apply(snap *config.Snapshot) error {
 	st, err := s.buildState(snap.Config)
 	if err != nil {
@@ -537,19 +538,18 @@ func (s *Server) Apply(snap *config.Snapshot) error {
 	if old := s.state.Load(); old != nil && !clusterEqual(old.cfg.Cluster, snap.Config.Cluster) {
 		s.Log.Warn("[cluster] changes take effect after a restart")
 	}
-	restoreCerts := s.Certs.Save()
-	if err := s.Certs.Configure(tlsSettings(snap.Config)); err != nil {
-		restoreCerts()
+	commitCerts, err := s.Certs.Prepare(tlsSettings(snap.Config))
+	if err != nil {
 		st.close()
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.syncListeners(snap.Config); err != nil {
-		restoreCerts()
 		st.close()
 		return err
 	}
+	commitCerts()
 	old := s.state.Swap(st)
 	s.snap.Store(snap)
 	s.res.SetSettings(settingsFrom(snap.Config, st))

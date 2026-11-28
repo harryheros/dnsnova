@@ -140,6 +140,9 @@ every query on disk:
 - Files older than `log.query_days` are deleted every hour. Setting it to 0
   deletes them all.
 - Client IP addresses are masked unless `log.query_full_ip` is set.
+  Turning it off applies to queries written from then on: files written
+  with full addresses keep them until they are deleted, and the status
+  page and the admin overview say until which day.
 - Only signed-in administrators can search or download archived query
   records; each download is recorded in the service log.
 - The public status page shows that queries are kept, for how long, and

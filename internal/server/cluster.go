@@ -250,7 +250,7 @@ func (s *Server) noteNode(r cluster.Report, from netip.Addr) {
 	_, hash := s.sharedOut()
 	n := &admin.Node{
 		Name: r.Node, Region: r.Region, Address: from.String(), Online: true, LastSeen: time.Now(),
-		Version: r.Version, Status: r.Status, Anycast: r.Anycast, ConfigError: r.ConfigError,
+		Version: r.Version, Status: r.Status, Anycast: r.Anycast, AnycastDegraded: r.AnycastDegraded, ConfigError: r.ConfigError,
 		InSync: r.Have == hash && r.ConfigError == "", Uptime: r.Uptime, Overrides: r.Overrides,
 	}
 	if r.CertUntil > 0 {
@@ -369,7 +369,7 @@ func (s *Server) nodeReport() cluster.Report {
 		r.Alerts = s.firingAlerts()
 	}
 	if st != nil && st.Config.Anycast.Enabled {
-		r.Anycast = s.anycastState()
+		r.Anycast, r.AnycastDegraded = s.anycastState(), s.anycastDegraded()
 	}
 	if s.Certs != nil {
 		if c := s.Certs.Status(); c.Ready && !c.NotAfter.IsZero() {
@@ -394,7 +394,7 @@ func (s *Server) Cluster() admin.Cluster {
 		}
 	case "primary":
 		me := admin.Node{Name: s.cl.name, Region: s.cl.run.Region, Self: true, Online: true, LastSeen: time.Now(),
-			Version: self.Version, Status: self.Status, Anycast: self.Anycast, InSync: true, Uptime: self.Uptime}
+			Version: self.Version, Status: self.Status, Anycast: self.Anycast, AnycastDegraded: self.AnycastDegraded, InSync: true, Uptime: self.Uptime}
 		if self.CertUntil > 0 {
 			me.CertUntil = time.Unix(self.CertUntil, 0)
 		}

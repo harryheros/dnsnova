@@ -73,6 +73,8 @@ type Backend interface {
 	// Anycast is this node's announcement: "announced", "withdrawn", or ""
 	// when anycast is off.
 	Anycast() string
+	// AnycastChecks is every protocol's last check (nil: anycast is off)
+	AnycastChecks() *AnycastChecks
 	// NOD describes newly observed domains; ok is false when it is off.
 	NOD() (st insight.NODState, recent []insight.NewDomain, ok bool)
 	Upstreams() []Upstream
@@ -140,6 +142,10 @@ type Alerts struct {
 	Channels     []string               `json:"channels"` // in use
 	Active       []alert.Active         `json:"active"`
 	History      []alert.Sent           `json:"history"`
+	// Checked: the last evaluation (zero before the first); Every: how
+	// often, in seconds. Both only with alerts on.
+	Checked time.Time `json:"checked,omitzero"`
+	Every   int       `json:"every,omitempty"`
 }
 
 // DNSSEC is the state of validation, for the DNSSEC page.
@@ -172,20 +178,39 @@ type Cluster struct {
 
 // Node is one node as its primary last heard of it.
 type Node struct {
-	Name        string    `json:"name"`
-	Region      string    `json:"region,omitempty"`
-	Address     string    `json:"address,omitempty"`
-	Self        bool      `json:"self,omitempty"`
-	Online      bool      `json:"online"`
-	LastSeen    time.Time `json:"last_seen,omitzero"`
-	Version     string    `json:"version"`
-	Status      string    `json:"status"` // ok, unhealthy, setup
-	Anycast     string    `json:"anycast,omitempty"`
-	InSync      bool      `json:"in_sync"` // runs the current shared configuration
-	ConfigError string    `json:"config_error,omitempty"`
-	CertUntil   time.Time `json:"cert_until,omitzero"`
-	Uptime      int64     `json:"uptime_seconds"`
-	Overrides   []string  `json:"overrides,omitempty"`
+	Name     string    `json:"name"`
+	Region   string    `json:"region,omitempty"`
+	Address  string    `json:"address,omitempty"`
+	Self     bool      `json:"self,omitempty"`
+	Online   bool      `json:"online"`
+	LastSeen time.Time `json:"last_seen,omitzero"`
+	Version  string    `json:"version"`
+	Status   string    `json:"status"` // ok, unhealthy, setup
+	Anycast  string    `json:"anycast,omitempty"`
+	// AnycastDegraded: protocols failing their check, the route announced
+	AnycastDegraded []string  `json:"anycast_degraded,omitempty"`
+	InSync          bool      `json:"in_sync"` // runs the current shared configuration
+	ConfigError     string    `json:"config_error,omitempty"`
+	CertUntil       time.Time `json:"cert_until,omitzero"`
+	Uptime          int64     `json:"uptime_seconds"`
+	Overrides       []string  `json:"overrides,omitempty"`
+}
+
+// AnycastChecks: each protocol the node listens on, asked every Every
+// seconds. One that fails does not withdraw the route; it makes the node
+// degraded.
+type AnycastChecks struct {
+	Checked   time.Time       `json:"checked"`
+	Every     int             `json:"every"`
+	Protocols []ProtocolCheck `json:"protocols"`
+}
+
+// ProtocolCheck is one protocol's last check, and since when it has had
+// that result.
+type ProtocolCheck struct {
+	Protocol string    `json:"protocol"` // udp, tcp, dot, doh, doq
+	OK       bool      `json:"ok"`
+	Since    time.Time `json:"since"`
 }
 
 // Recursion is the state of resolving from the root servers.

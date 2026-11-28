@@ -113,7 +113,15 @@ drain = "5s"      # at shutdown: withdraw, then keep answering this long
 ```
 
 - **A check passes** when the server can resolve (as `/healthz` reports)
-  and its own UDP listener answers a query, through the socket clients use.
+  and its own listener answers a query, through the socket clients use:
+  plain DNS over UDP, else over TCP, else DoT, DoH, or DoQ, the first that
+  the server listens on.
+- **Every protocol** the server listens on is also asked every 30 seconds.
+  One that stops answering does not withdraw the route: a fault every node
+  shares (an expired certificate, a broken DoH path) would withdraw them
+  all, and plain DNS with them. The node is *degraded* instead: on the
+  Nodes page, in `/healthz` (`"anycast_degraded"`), in the metrics
+  (`dnsnova_anycast_protocol_up{protocol="doh"}`), and as an alert.
 - **At start** the route is withdrawn, and announced after `rise` good
   checks. **At shutdown** (stop, restart, upgrade) it is withdrawn first and
   the server keeps answering for `drain` while the routers move traffic.

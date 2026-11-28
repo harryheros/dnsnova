@@ -8,12 +8,16 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os/exec"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
+
+	"github.com/harryheros/dnsnova/internal/admin"
 	m "github.com/harryheros/dnsnova/internal/dnsmsg"
 )
 
@@ -26,8 +30,15 @@ import (
 // command. A failed command is tried again at the next check.
 //
 // A check passes when the server reports itself healthy (as /healthz: it
-// can resolve) and its own UDP listener answers a query for "localhost",
-// which is answered locally, through the same socket clients use.
+// can resolve) and its own listener answers a query for "localhost", which
+// is answered locally, through the same socket clients use: plain DNS over
+// UDP, else TCP, else DoT, DoH, DoQ, the first the server listens on.
+//
+// Every protocol the server listens on is also asked every 30 seconds. One
+// that stops answering does not withdraw the route (a fault shared by every
+// node, such as an expired certificate, would then withdraw them all and
+// take plain DNS down with it): the node is reported degraded instead, on
+// the Nodes page, in the metrics and /healthz, and as an alert.
 //
 // At shutdown the route is withdrawn first, and the server keeps answering
 // for anycast.drain while the routers move traffic to other nodes.
@@ -46,10 +57,25 @@ type anycastState struct {
 	good, bad int
 	lastErr   string
 	cancel    context.CancelFunc
-	done      chan struct{}
+	done      chan struct{} // the checks have ended (both loops)
+	// protocols: the last check of each protocol listened on; checked: when
+	protocols map[string]protoCheck
+	checked   time.Time
 	// testHealth replaces the health check in tests (nil: the real one).
 	testHealth func() bool
 }
+
+// protoCheck is one protocol's last answer to the check, and since when.
+type protoCheck struct {
+	ok    bool
+	since time.Time
+}
+
+// anycastProtoEvery is how often every protocol is checked.
+const anycastProtoEvery = 30 * time.Second
+
+// anycastProtocolOrder names the protocols as reported, in this order.
+var anycastProtocolOrder = []string{"udp", "tcp", "dot", "doh", "doq"}
 
 // startAnycast starts the checks when [anycast] is enabled. Changes to
 // [anycast] enabled apply after a restart; the commands, interval, rise,
@@ -61,8 +87,22 @@ func (s *Server) startAnycast() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.any.cancel, s.any.done = cancel, make(chan struct{})
+	var loops sync.WaitGroup
+	loops.Add(2)
+	go func() { loops.Wait(); close(s.any.done) }()
+	go func() { // every protocol, for the degraded state
+		defer loops.Done()
+		for {
+			s.anycastProtocols(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(anycastProtoEvery):
+			}
+		}
+	}()
 	go func() {
-		defer close(s.any.done)
+		defer loops.Done()
 		// start from a known state: withdrawn until the checks pass
 		s.anycastRun(st.cfg.Anycast.Withdraw, anycastWithdrawn)
 		for {
@@ -143,13 +183,124 @@ func (s *Server) anycastHealthy(ctx context.Context) bool {
 	if addr := s.probeAddr(); addr.IsValid() {
 		return probeUDP(ctx, addr)
 	}
-	// no plain DNS over UDP: DNS over TCP, else DNS over TLS
+	// no plain DNS over UDP: DNS over TCP, else DNS over TLS, HTTPS, QUIC
 	for _, kind := range []string{"tcp", "tls"} {
 		if addr := s.probeStreamAddr(kind == "tls"); addr.IsValid() {
 			return probeStream(ctx, addr, kind == "tls", s.proxyTrusted(addr.Addr()))
 		}
 	}
-	return true // DoH or DoQ only: health alone
+	if addr, useTLS, path := s.probeDoHAddr(); addr.IsValid() {
+		return probeDoH(ctx, addr, useTLS, path, s.proxyTrusted(addr.Addr()))
+	}
+	if addr := s.probeDoQAddr(); addr.IsValid() {
+		return probeDoQ(ctx, addr)
+	}
+	return true // no DNS listener to ask: health alone
+}
+
+// probeDoHAddr is where to ask over DNS over HTTPS: an HTTPS listener, or
+// the plain HTTP one behind a reverse proxy (useTLS false), with the path.
+func (s *Server) probeDoHAddr() (addr netip.AddrPort, useTLS bool, path string) {
+	st := s.state.Load()
+	if st == nil {
+		return netip.AddrPort{}, false, ""
+	}
+	path = st.cfg.DoH.Path
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.https {
+		if ap, err := netip.ParseAddrPort(l.ln.Addr().String()); err == nil {
+			return loopbackFor(ap), true, path
+		}
+	}
+	if s.doh != nil {
+		if ap, err := netip.ParseAddrPort(s.doh.ln.Addr().String()); err == nil {
+			return loopbackFor(ap), false, path
+		}
+	}
+	return netip.AddrPort{}, false, ""
+}
+
+// probeDoQAddr is where to ask over DNS over QUIC.
+func (s *Server) probeDoQAddr() netip.AddrPort {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.doq {
+		if ap, err := netip.ParseAddrPort(l.pc.LocalAddr().String()); err == nil {
+			return loopbackFor(ap)
+		}
+	}
+	return netip.AddrPort{}
+}
+
+// probeDoH asks the same over DNS over HTTPS (or plain HTTP to the
+// listener behind a reverse proxy), with a PROXY header first where the
+// listener requires one.
+func probeDoH(ctx context.Context, addr netip.AddrPort, useTLS bool, path string, proxy bool) bool {
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialProbe(ctx, addr, proxy)
+		},
+		TLSClientConfig:   &tls.Config{InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}, //nolint:gosec // our own listener, over loopback
+		ForceAttemptHTTP2: true,
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+	scheme := "http"
+	if useTLS {
+		scheme = "https"
+	}
+	_, q := probeQuery()
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, scheme+"://"+addr.String()+path, bytes.NewReader(q))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	return err == nil && resp.StatusCode == http.StatusOK && probeAnswered(q, b)
+}
+
+// probeDoQ asks the same over DNS over QUIC (message ID 0, as RFC 9250
+// requires).
+func probeDoQ(ctx context.Context, addr netip.AddrPort) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	c, err := quic.DialAddr(ctx, addr.String(), &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"doq"}, MinVersion: tls.VersionTLS13}, //nolint:gosec // our own listener, over loopback
+		&quic.Config{HandshakeIdleTimeout: time.Second})
+	if err != nil {
+		return false
+	}
+	defer c.CloseWithError(0, "")
+	st, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return false
+	}
+	if d, ok := ctx.Deadline(); ok {
+		st.SetDeadline(d)
+	}
+	_, q := probeQuery()
+	q[0], q[1] = 0, 0
+	if _, err := st.Write(append(binary.BigEndian.AppendUint16(nil, uint16(len(q))), q...)); err != nil {
+		return false
+	}
+	st.Close() // the question is complete
+	var lb [2]byte
+	if _, err := io.ReadFull(st, lb[:]); err != nil {
+		return false
+	}
+	b := make([]byte, binary.BigEndian.Uint16(lb[:]))
+	if _, err := io.ReadFull(st, b); err != nil {
+		return false
+	}
+	return probeAnswered(q, b)
 }
 
 // loopbackFor is where to reach a socket bound to ap from the server
@@ -235,23 +386,12 @@ func probeUDP(ctx context.Context, addr netip.AddrPort) bool {
 // From a load balancer's address (server.proxy_protocol), a PROXY header
 // goes first, as the listener requires it there.
 func probeStream(ctx context.Context, addr netip.AddrPort, useTLS, proxy bool) bool {
-	d := net.Dialer{Timeout: time.Second}
-	c, err := d.DialContext(ctx, "tcp", addr.String())
+	c, err := dialProbe(ctx, addr, proxy)
 	if err != nil {
 		return false
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(2 * time.Second))
-	if proxy {
-		fam := "TCP4"
-		if addr.Addr().Is6() {
-			fam = "TCP6"
-		}
-		la := netip.MustParseAddrPort(c.LocalAddr().String())
-		if _, err := fmt.Fprintf(c, "PROXY %s %s %s %d %d\r\n", fam, la.Addr(), addr.Addr(), la.Port(), addr.Port()); err != nil {
-			return false
-		}
-	}
 	if useTLS {
 		tc := tls.Client(c, &tls.Config{InsecureSkipVerify: true, NextProtos: []string{"dot"}, MinVersion: tls.VersionTLS12}) //nolint:gosec // our own listener, over loopback
 		if err := tc.HandshakeContext(ctx); err != nil {
@@ -272,6 +412,113 @@ func probeStream(ctx context.Context, addr netip.AddrPort, useTLS, proxy bool) b
 		return false
 	}
 	return probeAnswered(q, b)
+}
+
+// dialProbe connects to addr over TCP, sending a PROXY header first when
+// the listener requires one from this address.
+func dialProbe(ctx context.Context, addr netip.AddrPort, proxy bool) (net.Conn, error) {
+	d := net.Dialer{Timeout: time.Second}
+	c, err := d.DialContext(ctx, "tcp", addr.String())
+	if err != nil {
+		return nil, err
+	}
+	if proxy {
+		fam := "TCP4"
+		if addr.Addr().Is6() {
+			fam = "TCP6"
+		}
+		la := netip.MustParseAddrPort(c.LocalAddr().String())
+		if _, err := fmt.Fprintf(c, "PROXY %s %s %s %d %d\r\n", fam, la.Addr(), addr.Addr(), la.Port(), addr.Port()); err != nil {
+			c.Close()
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+// anycastProbes lists the protocols this server listens on, each with its
+// check.
+func (s *Server) anycastProbes() map[string]func(context.Context) bool {
+	out := map[string]func(context.Context) bool{}
+	if a := s.probeAddr(); a.IsValid() {
+		out["udp"] = func(ctx context.Context) bool { return probeUDP(ctx, a) }
+	}
+	for _, kind := range []string{"tcp", "dot"} {
+		if a := s.probeStreamAddr(kind == "dot"); a.IsValid() {
+			useTLS, proxy := kind == "dot", s.proxyTrusted(a.Addr())
+			out[kind] = func(ctx context.Context) bool { return probeStream(ctx, a, useTLS, proxy) }
+		}
+	}
+	if a, useTLS, path := s.probeDoHAddr(); a.IsValid() {
+		proxy := s.proxyTrusted(a.Addr())
+		out["doh"] = func(ctx context.Context) bool { return probeDoH(ctx, a, useTLS, path, proxy) }
+	}
+	if a := s.probeDoQAddr(); a.IsValid() {
+		out["doq"] = func(ctx context.Context) bool { return probeDoQ(ctx, a) }
+	}
+	return out
+}
+
+// anycastProtocols checks every protocol once and records the results; a
+// protocol no longer listened on is dropped.
+func (s *Server) anycastProtocols(ctx context.Context) {
+	probes := s.anycastProbes()
+	results := make(map[string]bool, len(probes))
+	for _, name := range anycastProtocolOrder {
+		if p, ok := probes[name]; ok {
+			results[name] = p(ctx)
+		}
+	}
+	if ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	s.any.mu.Lock()
+	defer s.any.mu.Unlock()
+	next := make(map[string]protoCheck, len(results))
+	for name, ok := range results {
+		c, seen := s.any.protocols[name]
+		if !seen || c.ok != ok {
+			c = protoCheck{ok: ok, since: now}
+			if !ok {
+				s.Log.Warn("anycast: a protocol stopped answering the check; the route stays announced", "protocol", name)
+			} else if seen {
+				s.Log.Info("anycast: a protocol answers the check again", "protocol", name)
+			}
+		}
+		next[name] = c
+	}
+	s.any.protocols, s.any.checked = next, now
+}
+
+// AnycastChecks implements admin.Backend: every protocol's last check
+// (nil when anycast is off or before the first check).
+func (s *Server) AnycastChecks() *admin.AnycastChecks {
+	s.any.mu.Lock()
+	defer s.any.mu.Unlock()
+	if s.any.checked.IsZero() {
+		return nil
+	}
+	out := &admin.AnycastChecks{Checked: s.any.checked, Every: int(anycastProtoEvery / time.Second)}
+	for _, name := range anycastProtocolOrder {
+		if c, ok := s.any.protocols[name]; ok {
+			out.Protocols = append(out.Protocols, admin.ProtocolCheck{Protocol: name, OK: c.ok, Since: c.since})
+		}
+	}
+	return out
+}
+
+// anycastDegraded lists the protocols failing their check, in order.
+func (s *Server) anycastDegraded() []string {
+	s.any.mu.Lock()
+	defer s.any.mu.Unlock()
+	var out []string
+	for _, name := range anycastProtocolOrder {
+		if c, ok := s.any.protocols[name]; ok && !c.ok {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // anycastState is "announced", "withdrawn", or "" when anycast is off.

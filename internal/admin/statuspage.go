@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // PublicInfo is what the public status page shows. It holds nothing about
@@ -24,10 +25,19 @@ type PublicInfo struct {
 	Check          bool     `json:"check"`
 	QueryLog       bool     `json:"query_log"`
 	QueryLogFullIP bool     `json:"query_log_full_ip"`
-	QueryLogDays   int      `json:"query_log_days,omitempty"`  // queries kept on disk this long
-	ArchiveFullIP  bool     `json:"archive_full_ip,omitempty"` // with full client addresses on disk
-	QueryExport    bool     `json:"query_export,omitempty"`    // queries sent to a log collector (dnstap)
-	Recursion      bool     `json:"recursion"`                 // resolves from the root servers, not through upstreams
+	// QueryLogKeptUntil: a live capture has stopped, and the queries it
+	// recorded are held in memory until then
+	QueryLogKeptUntil *time.Time `json:"query_log_kept_until,omitempty"`
+	QueryLogDays      int        `json:"query_log_days,omitempty"`  // queries kept on disk this long
+	ArchiveFullIP     bool       `json:"archive_full_ip,omitempty"` // with full client addresses on disk
+	// ArchiveFullIPUntil: whole addresses are no longer written, and the
+	// files written with them are deleted on this day (UTC)
+	ArchiveFullIPUntil string `json:"archive_full_ip_until,omitempty"`
+	// ArchiveFullIPCheck: "checking" or "failed" while files written before
+	// this version was installed are not known to have no whole addresses
+	ArchiveFullIPCheck string `json:"archive_full_ip_check,omitempty"`
+	QueryExport        bool   `json:"query_export,omitempty"` // queries sent to a log collector (dnstap)
+	Recursion          bool   `json:"recursion"`              // resolves from the root servers, not through upstreams
 	// Locality: private locality is on (answers for where the visitor is,
 	// with nothing about the visitor sent)
 	Locality bool `json:"locality,omitempty"`

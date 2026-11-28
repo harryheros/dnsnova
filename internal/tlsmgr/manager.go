@@ -86,6 +86,11 @@ type Manager struct {
 	// HTTP is used to talk to the ACME server (tests set a custom one).
 	HTTP *http.Client
 
+	// pub is held while the certificate in use and the settings it is for
+	// change together (Configure, a restore, a reload or an issued
+	// certificate), so a result for settings no longer in force is never
+	// published
+	pub      sync.Mutex
 	mu       sync.Mutex
 	set      Settings
 	status   Status
@@ -106,11 +111,24 @@ func NewManager(dir string, log *slog.Logger) *Manager {
 	return &Manager{Dir: dir, Log: log, kick: make(chan struct{}, 1), now: time.Now}
 }
 
-// Configure applies new settings. In files mode the files are loaded now and
-// an error is returned if they are unusable; in ACME mode a stored
-// certificate is loaded if it covers the requested names, and issuance or
-// renewal happens in the background (see Run).
+// Configure applies new settings: Prepare, then commit.
 func (m *Manager) Configure(s Settings) error {
+	commit, err := m.Prepare(s)
+	if err != nil {
+		return err
+	}
+	commit()
+	return nil
+}
+
+// Prepare checks new settings and loads what they need without changing
+// anything in use: in files mode the files are loaded now, and an error is
+// returned if they are unusable; in ACME mode a stored certificate is
+// loaded if it covers the requested names. commit makes them current;
+// issuance or renewal then happens in the background (see Run). The
+// server opens its listeners between the two, so a change that fails
+// leaves the certificate in use as it was, not even briefly without it.
+func (m *Manager) Prepare(s Settings) (commit func(), err error) {
 	if s.Challenge == "" {
 		s.Challenge = HTTP01
 	}
@@ -120,53 +138,69 @@ func (m *Manager) Configure(s Settings) error {
 	if s.Directory == "" {
 		s.Directory = LetsEncrypt
 	}
-	m.mu.Lock()
-	m.set = s
-	m.status.Mode = s.Mode
-	m.backoff = 0
-	m.status.NextAttempt = time.Time{}
-	m.mu.Unlock()
-
+	var cert *tls.Certificate
+	var mod time.Time
 	switch s.Mode {
 	case ModeOff, "":
-		m.setCert(nil)
-		return nil
 	case ModeFiles:
-		return m.loadFiles(true)
+		if cert, mod, err = m.readFiles(s); err != nil {
+			return nil, err
+		}
 	case ModeACME:
 		if len(s.identifiers()) == 0 {
-			return errors.New("tls: acme needs at least one domain or IP address")
+			return nil, errors.New("tls: acme needs at least one domain or IP address")
 		}
 		if c, err := m.loadStored(); err == nil && covers(c, s.identifiers()) {
-			m.setCert(c)
-		} else {
-			m.setCert(nil)
+			cert = c
 		}
-		select {
-		case m.kick <- struct{}{}:
-		default:
-		}
-		return nil
+	default:
+		return nil, fmt.Errorf("tls: unknown mode %q", s.Mode)
 	}
-	return fmt.Errorf("tls: unknown mode %q", s.Mode)
+	return func() {
+		m.pub.Lock()
+		defer m.pub.Unlock()
+		m.mu.Lock()
+		m.set = s
+		m.status.Mode = s.Mode
+		m.backoff = 0
+		m.status.NextAttempt = time.Time{}
+		m.fileMod = mod
+		m.mu.Unlock()
+		m.setCert(cert)
+		if s.Mode == ModeACME {
+			m.kickRun()
+		}
+	}, nil
 }
 
-// Save returns a function that puts the manager back as it is now: its
-// settings, certificate and status. A configuration whose listeners cannot
-// be opened is rolled back with it, so the certificate the running
-// listeners use is not lost with the change that failed.
-func (m *Manager) Save() (restore func()) {
-	m.mu.Lock()
-	set, status, backoff := m.set, m.status, m.backoff
-	m.mu.Unlock()
-	cur, leaf := m.cur.Load(), m.leaf.Load()
-	return func() {
-		m.mu.Lock()
-		m.set, m.status, m.backoff = set, status, backoff
-		m.mu.Unlock()
-		m.cur.Store(cur)
-		m.leaf.Store(leaf)
+// kickRun has Run check now rather than at the next minute.
+func (m *Manager) kickRun() {
+	select {
+	case m.kick <- struct{}{}:
+	default:
 	}
+}
+
+// sameRequest reports whether two settings ask for the same certificate
+// from the same ACME server.
+func sameRequest(a, b Settings) bool {
+	if a.Mode != ModeACME || b.Mode != ModeACME || a.Directory != b.Directory {
+		return false
+	}
+	x, y := a.identifiers(), b.identifiers()
+	if len(x) != len(y) {
+		return false
+	}
+	have := map[Identifier]bool{}
+	for _, id := range x {
+		have[id] = true
+	}
+	for _, id := range y {
+		if !have[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // Ready reports whether a certificate is available.
@@ -332,7 +366,13 @@ func (m *Manager) tick(ctx context.Context) {
 	m.mu.Unlock()
 	switch s.Mode {
 	case ModeFiles:
-		if err := m.loadFiles(false); err != nil {
+		m.pub.Lock()
+		err := error(nil)
+		if m.settings().Mode == ModeFiles { // still: not changed meanwhile
+			err = m.loadFiles(false)
+		}
+		m.pub.Unlock()
+		if err != nil {
 			m.Log.Error("tls: reloading certificate files failed; keeping the current certificate", "err", err)
 		}
 	case ModeACME:
@@ -369,7 +409,30 @@ func (m *Manager) issue(ctx context.Context, s Settings) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 
-	err := m.obtain(ctx, s, ids)
+	got, err := m.obtain(ctx, s, ids)
+	// The settings may have changed while the certificate was requested
+	// (another configuration applied, or one rolled back): the result, and
+	// a failure, count only if the same certificate is still wanted.
+	m.pub.Lock()
+	defer m.pub.Unlock()
+	cur := m.settings()
+	if !sameRequest(cur, s) {
+		m.Log.Info("tls: certificate request finished after the settings changed; its result is not used", "names", strings.Join(names, ","))
+		m.kickRun() // the new settings' own check was skipped while this one ran
+		return
+	}
+	if err != nil && (cur.Challenge != s.Challenge || cur.HTTPListen != s.HTTPListen) {
+		// failed the way it was asked before: the new way is tried now,
+		// without the wait a failure brings
+		m.Log.Info("tls: certificate request failed with the earlier challenge settings; trying the new ones", "err", err)
+		m.kickRun()
+		return
+	}
+	if err == nil {
+		if err = m.store(got.chain, got.keyPEM); err == nil {
+			m.setCert(got.cert)
+		}
+	}
 	m.mu.Lock()
 	m.status.LastAttempt = m.now()
 	if err != nil {
@@ -393,14 +456,26 @@ func (m *Manager) issue(ctx context.Context, s Settings) {
 	m.Log.Info("tls: certificate installed", "names", strings.Join(certNames(leaf), ","), "expires", leaf.NotAfter.Format(time.RFC3339))
 }
 
-func (m *Manager) obtain(ctx context.Context, s Settings, ids []Identifier) error {
+// issued is a certificate obtained, before it is stored and used.
+type issued struct {
+	chain, keyPEM []byte
+	cert          *tls.Certificate
+}
+
+func (m *Manager) settings() Settings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.set
+}
+
+func (m *Manager) obtain(ctx context.Context, s Settings, ids []Identifier) (issued, error) {
 	key, kid, err := m.account(s.Directory)
 	if err != nil {
-		return err
+		return issued{}, err
 	}
 	c := &Client{Directory: s.Directory, Key: key, KID: kid, HTTP: m.HTTP, poll: m.pollTime}
 	if err := c.Register(ctx, s.Email); err != nil {
-		return err
+		return issued{}, err
 	}
 	if c.KID != kid {
 		m.saveAccount(s.Directory, key, c.KID)
@@ -409,41 +484,37 @@ func (m *Manager) obtain(ctx context.Context, s Settings, ids []Identifier) erro
 	if len(s.IPs) > 0 {
 		ok, err := c.SupportsProfile(ctx, "shortlived")
 		if err != nil {
-			return err
+			return issued{}, err
 		}
 		if !ok {
-			return errors.New("the ACME server does not offer the shortlived profile needed for IP address certificates")
+			return issued{}, errors.New("the ACME server does not offer the shortlived profile needed for IP address certificates")
 		}
 		profile = "shortlived"
 	}
 	if s.Challenge == HTTP01 {
 		stop, err := m.startHTTP(s.HTTPListen)
 		if err != nil {
-			return fmt.Errorf("http-01 needs %s: %w (use challenge = \"tls-alpn-01\" or certificate files instead)", s.HTTPListen, err)
+			return issued{}, fmt.Errorf("http-01 needs %s: %w (use challenge = \"tls-alpn-01\" or certificate files instead)", s.HTTPListen, err)
 		}
 		defer stop()
 	}
 	chain, certKey, err := c.Obtain(ctx, ids, profile, []string{s.Challenge}, m)
 	if err != nil {
-		return err
+		return issued{}, err
 	}
 	keyDER, err := x509.MarshalECPrivateKey(certKey)
 	if err != nil {
-		return err
+		return issued{}, err
 	}
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
 	cert, err := tls.X509KeyPair(chain, keyPEM)
 	if err != nil {
-		return fmt.Errorf("the issued certificate is unusable: %w", err)
+		return issued{}, fmt.Errorf("the issued certificate is unusable: %w", err)
 	}
 	if !covers(&cert, ids) {
-		return errors.New("the issued certificate does not cover the requested names")
+		return issued{}, errors.New("the issued certificate does not cover the requested names")
 	}
-	if err := m.store(chain, keyPEM); err != nil {
-		return err
-	}
-	m.setCert(&cert)
-	return nil
+	return issued{chain: chain, keyPEM: keyPEM, cert: &cert}, nil
 }
 
 func (m *Manager) startHTTP(addr string) (func(), error) {
@@ -533,37 +604,46 @@ func (m *Manager) loadStored() (*tls.Certificate, error) {
 	return &c, nil
 }
 
-// loadFiles loads cert and key files. With force false it only reloads when
-// a file changed, so it can be called every minute.
+// loadFiles reloads the certificate files when one changed, so it can be
+// called every minute; force reloads them anyway.
 func (m *Manager) loadFiles(force bool) error {
 	m.mu.Lock()
 	s := m.set
 	last := m.fileMod
 	m.mu.Unlock()
-	mod := latestMod(s.CertFile, s.KeyFile)
-	if !force && !mod.After(last) {
+	if !force && !latestMod(s.CertFile, s.KeyFile).After(last) {
 		return nil
 	}
-	c, err := tls.LoadX509KeyPair(s.CertFile, s.KeyFile)
-	if errors.Is(err, fs.ErrPermission) {
-		// certbot's files are for root only, and dnsnova runs as its own user
-		return fmt.Errorf("tls: %w: dnsnova runs as the user dnsnova and cannot read it; give it a copy "+
-			"(for certbot, a deploy hook as in dnsnova.example.toml)", err)
-	}
+	c, mod, err := m.readFiles(s)
 	if err != nil {
-		return fmt.Errorf("tls: %w", err)
-	}
-	if m.now().After(c.Leaf.NotAfter) {
-		return fmt.Errorf("tls: %s expired on %s", s.CertFile, c.Leaf.NotAfter.Format(time.DateOnly))
+		return err
 	}
 	m.mu.Lock()
 	m.fileMod = mod
 	m.mu.Unlock()
-	m.setCert(&c)
+	m.setCert(c)
 	if !force {
 		m.Log.Info("tls: certificate files reloaded", "expires", c.Leaf.NotAfter.Format(time.RFC3339))
 	}
 	return nil
+}
+
+// readFiles loads the certificate and key files of s, with their time.
+func (m *Manager) readFiles(s Settings) (*tls.Certificate, time.Time, error) {
+	mod := latestMod(s.CertFile, s.KeyFile)
+	c, err := tls.LoadX509KeyPair(s.CertFile, s.KeyFile)
+	if errors.Is(err, fs.ErrPermission) {
+		// certbot's files are for root only, and dnsnova runs as its own user
+		return nil, mod, fmt.Errorf("tls: %w: dnsnova runs as the user dnsnova and cannot read it; give it a copy "+
+			"(for certbot, a deploy hook as in dnsnova.example.toml)", err)
+	}
+	if err != nil {
+		return nil, mod, fmt.Errorf("tls: %w", err)
+	}
+	if m.now().After(c.Leaf.NotAfter) {
+		return nil, mod, fmt.Errorf("tls: %s expired on %s", s.CertFile, c.Leaf.NotAfter.Format(time.DateOnly))
+	}
+	return &c, mod, nil
 }
 
 func latestMod(paths ...string) time.Time {

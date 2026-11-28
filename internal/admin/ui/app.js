@@ -267,6 +267,19 @@ function stopTimer() {
   state.timer = null;
 }
 
+// pageTimer polls fn every ms while the page it belongs to (nav: its
+// visit, see go) is open: a page left before its data came back starts
+// nothing, and a timer stops by itself once its page is gone.
+function pageTimer(fn, ms, nav = state.nav) {
+  if (nav !== state.nav) return;
+  stopTimer();
+  const id = setInterval(() => {
+    if (nav !== state.nav) { clearInterval(id); return; }
+    if (document.visibilityState === "visible") fn();
+  }, ms);
+  state.timer = id;
+}
+
 async function boot() {
   try {
     const st = await api("GET", "/setup");
@@ -590,7 +603,7 @@ const WIZ_VIEWS = [
     const sync = () => { listBox.hidden = mode !== "some"; };
     const choices = h("div", { role: "radiogroup", "aria-label": "Unencrypted DNS listeners", style: { display: "flex", flexDirection: "column", gap: "8px" } },
       option("all", "All addresses", "Listen on all local IP addresses, including addresses added later. For a public resolver, or when the address can change."),
-      boxes.length ? [option("some", "Chosen addresses", "Only the addresses ticked below, for a server with several. Keep 127.0.0.1 ticked so programs on this machine can use it too."), listBox] : null,
+      boxes.length ? [option("some", "Chosen addresses", "Only the addresses selected below, for a server with several. Keep 127.0.0.1 selected so programs on this machine can use it too."), listBox] : null,
       option("local", "Only this server (encrypted DNS only)", "Unencrypted DNS stays on 127.0.0.1; clients connect over DoH, DoT, or DoQ. The most secure choice for a public resolver."));
     sync();
     put(body, wizHead(w, "Access & listeners", "Who can use this resolver, and where it listens for unencrypted DNS (UDP and TCP, used by routers and most devices)."),
@@ -615,7 +628,7 @@ const WIZ_VIEWS = [
         if (mode === "all") { w.values["server.listen"] = [":" + p]; return; }
         if (mode === "local") { w.values["server.listen"] = [withPort("127.0.0.1", p)]; return; }
         const ips = boxes.map((b) => b.querySelector("input")).filter((c) => c.checked).map((c) => c.value);
-        if (!ips.length) throw new Error("Tick at least one address, or choose All addresses.");
+        if (!ips.length) throw new Error("Select at least one address, or choose All addresses.");
         w.values["server.listen"] = ips.map((ip) => withPort(ip, p));
       }));
   },
@@ -637,7 +650,7 @@ const WIZ_VIEWS = [
     const primLabel = h("span");
     const sync = () => {
       primLabel.textContent = rec.checked
-        ? "Fallback upstream resolvers (optional): asked only when a domain\u2019s authoritative name servers cannot be reached. Leave empty so that no other resolver receives any query."
+        ? "Fallback upstream resolvers (optional): asked only when a domain\u2019s authoritative name servers cannot be reached. Leave empty so that no other resolver receives queries, apart from forward zones you set up."
         : "Primary upstream resolvers, one per line: https://…/dns-query, h3://…/dns-query, tls://host, quic://host, or an IP address";
       fbLabel.hidden = rec.checked;
     };
@@ -667,14 +680,28 @@ const WIZ_VIEWS = [
   (w, body, render) => {
     const dom = h("input", { type: "text", class: "mono", value: w.values["tls.domains"][0] || "", placeholder: "dns.example.com", spellcheck: "false" });
     const mail = h("input", { type: "email", value: w.values["tls.email"] || "", placeholder: "optional" });
+    // what the configuration has: kept as it is unless the domain changes
+    const had = w.cfg["tls.domains"] || [], hadMode = w.cfg["tls.certificate"] || "off";
+    const existing = had.length && hadMode !== "off"
+      ? h("p", { class: "notice small", style: { margin: 0 } }, "Already set up: ", hadMode === "files" ? "certificate files" : "an ACME certificate", " for ", h("code", null, had.join(", ")),
+        ". Leave the domain as it is, or empty, to keep this setup as it is (listeners included); enter another domain to replace it.")
+      : null;
     put(body, wizHead(w, "Encrypted DNS", "With a domain pointing to this server, phones and browsers can use DNS over TLS, QUIC and HTTPS. A Let's Encrypt certificate is requested and renewed automatically."),
+      existing,
       h("label", { class: "block" }, "Domain (leave empty to skip; you can add it later)", dom),
       h("label", { class: "block" }, "ACME account email (optional)", mail),
       h("div", { class: "chips" }, ["DoT · TCP 853", "DoQ · UDP 853", "DoH · TCP 443", "HTTP/3 · UDP 443"].map((c) => h("span", { class: "chip" }, c))),
       h("p", { class: "muted small", style: { margin: 0 } }, "Ports 443 (or 80) must be reachable from the internet while the certificate is issued."),
       wizNav(w, render, () => {
         const d = dom.value.trim().toLowerCase().replace(/\.$/, "");
-        if (!d) return;
+        const keys = ["tls.certificate", "tls.domains", "tls.email", "dot.listen", "doq.listen", "doh.https_listen"];
+        // empty (skipped, or cleared after entering one), or the domain the
+        // configuration has: its own setup, as it is
+        if (!d || (had.length && hadMode !== "off" && d === had[0].toLowerCase())) {
+          for (const k of keys) w.values[k] = w.cfg[k];
+          if (d && mail.value.trim()) w.values["tls.email"] = mail.value.trim();
+          return;
+        }
         Object.assign(w.values, { "tls.certificate": "acme", "tls.domains": [d], "tls.email": mail.value.trim() }, encryptedListen(w.values["server.listen"]));
       }));
   },
@@ -746,6 +773,9 @@ const WIZ_VIEWS = [
 async function wizVerify(w) {
   try {
     const st = await api("GET", "/status");
+    // the addresses for devices, as the server works them out (ports,
+    // a reverse proxy): the same as the setup guide shows
+    st.guide = await api("GET", "/guide").catch(() => null);
     api("POST", "/setup/done").catch(() => {}); // serving DNS ends setup anyway
     return st;
   } catch (e) {
@@ -763,8 +793,11 @@ function wizDone(w, st) {
   if (!ips.length && !localOnly) ips = w.addrs.filter((a) => !a.loopback && !/^fe80/i.test(a.address)).map((a) => a.address);
   if (localOnly) ips = [];
   const domain = (w.values["tls.domains"] || [])[0] || "";
-  const dohURL = domain ? `https://${domain}${w.values["doh.path"] || "/dns-query"}` : "";
-  const filteredURL = domain && w.values["filter.enabled"] && !w.values["filter.all"] ? `https://${domain}${w.values["filter.doh_path"] || "/filtered"}` : "";
+  // the addresses as the server reports them: none are guessed from the
+  // settings when it cannot be asked
+  const g = (st && st.guide) || {};
+  const dohURL = g.doh || "", dotAddr = g.dot || "", doqAddr = g.doq || "";
+  const filteredURL = (g.filtered && !g.filtered.all && g.filtered.doh) || "";
   const l0 = (w.values["server.listen"] || [""])[0] || ":53";
   const dnsPort = l0.slice(l0.lastIndexOf(":") + 1);
   const adminL = w.values["admin.listen"] || "";
@@ -786,7 +819,7 @@ function wizDone(w, st) {
       h("div", { class: "result " + (st && !st.serves_dns ? "warn" : "ok") }, h("span", { class: "badge" }, s("svg", { width: 22, height: 22, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" }, s("path", { d: "M20 6 9 17l-5-5" }))),
         h("div", null, h("h1", { style: { margin: 0 } }, !st ? "Setup applied" : st.serves_dns ? "Setup complete" : "DNS is not serving queries"),
           h("div", { class: "muted" }, st && !st.serves_dns ? "Set a listen address in Settings \u203a Addresses & encryption." : "Now point your devices at DNSNova."))),
-      wizChecks(st),
+      wizChecks(st, !stays),
       ips.length ? [
         h("p", { style: { margin: 0 } }, "Use this as the DNS server:"),
         dnsPort !== "53" ? h("p", { class: "notice warn small", style: { margin: 0 } }, `On port ${dnsPort}. Most devices and routers can only use port 53.`) : null,
@@ -799,8 +832,10 @@ function wizDone(w, st) {
       localOnly ? [
         h("p", { style: { margin: 0 } }, "Unencrypted DNS is available only on this server. Devices use encrypted DNS:"),
         domain ? [
-          h("div", { class: "copyrow" }, h("span", { class: "k" }, "DNS over HTTPS"), h("code", null, dohURL), h("button", { type: "button", class: "btn small", onclick: () => copy(dohURL) }, "Copy")),
-          h("div", { class: "copyrow" }, h("span", { class: "k" }, "DNS over TLS"), h("code", null, domain), h("button", { type: "button", class: "btn small", onclick: () => copy(domain) }, "Copy")),
+          dohURL ? h("div", { class: "copyrow" }, h("span", { class: "k" }, "DNS over HTTPS"), h("code", null, dohURL), h("button", { type: "button", class: "btn small", onclick: () => copy(dohURL) }, "Copy")) : null,
+          dotAddr ? h("div", { class: "copyrow" }, h("span", { class: "k" }, "DNS over TLS"), h("code", null, dotAddr), h("button", { type: "button", class: "btn small", onclick: () => copy(dotAddr) }, "Copy")) : null,
+          doqAddr ? h("div", { class: "copyrow" }, h("span", { class: "k" }, "DNS over QUIC"), h("code", null, doqAddr), h("button", { type: "button", class: "btn small", onclick: () => copy(doqAddr) }, "Copy")) : null,
+          !st || !st.guide ? h("p", { class: "small muted", style: { margin: 0 } }, "The addresses for devices are listed in Settings › Addresses & encryption once the dashboard opens.") : null,
           filteredURL ? h("div", { class: "copyrow" }, h("span", { class: "k" }, "With filtering"), h("code", null, filteredURL), h("button", { type: "button", class: "btn small", onclick: () => copy(filteredURL) }, "Copy")) : null,
           h("p", { class: "small muted", style: { margin: 0 } }, "They work once the certificate is issued, usually within a minute. The setup guide in the dashboard has steps for each kind of device."),
         ] : h("p", { class: "notice warn small", style: { margin: 0 } }, "No domain is set yet, so devices cannot connect. Add one in Settings › Addresses & encryption."),
@@ -812,10 +847,15 @@ function wizDone(w, st) {
 }
 
 // wizChecks lists what the server reports once setup is applied.
-function wizChecks(st) {
-  if (!st) return h("p", { class: "small muted", style: { margin: 0 } }, "The admin interface moved, so the result is checked once you open it there.");
+function wizChecks(st, moved) {
+  if (!st) {
+    return h("p", { class: moved ? "small muted" : "notice warn small", style: { margin: 0 } }, moved
+      ? "The admin interface moved, so the result is checked once you open it there."
+      : "Could not verify the applied settings: open the dashboard to check what is running.");
+  }
   const l = st.listeners || {};
-  const proto = [["udp", "DNS over UDP"], ["tcp", "DNS over TCP"], ["dot", "DoT"], ["doq", "DoQ"], ["doh", "DoH"], ["doh3", "DoH3"]].filter(([k]) => (l[k] || []).length).map(([, n]) => n);
+  const proto = [["udp", "DNS over UDP"], ["tcp", "DNS over TCP"], ["dot", "DoT"], ["doq", "DoQ"], ["doh", "DoH"], ["doh3", "DoH3"], ["doh_proxy", "DoH behind a reverse proxy"]]
+    .filter(([k]) => (l[k] || []).length).map(([, n]) => n);
   const cert = st.certificate || {};
   const rows = [
     [st.serves_dns && proto.length ? "ok" : "err", "DNS service", st.serves_dns && proto.length ? "Listening: " + proto.join(", ") : "Not serving queries: no listen address is open"],
@@ -943,6 +983,7 @@ async function showApp() {
       return;
     }
     state.settingsView = null;
+    state.nav = (state.nav || 0) + 1; // what a page still loading checks before it draws or registers
     setMenu(false);
     top.closeMenu();
     drawNav();
@@ -956,7 +997,8 @@ async function showApp() {
   };
   window.onhashchange = go;
   // reload a settings page (after Apply, or Reload on a conflict)
-  state.reloadPage = () => { state.settingsView = null; go(); };
+  // nav: the visit asking; nothing happens once the user has moved on
+  state.reloadPage = (nav) => { if (nav !== undefined && nav !== state.nav) return; state.settingsView = null; go(); };
   window.addEventListener("beforeunload", (e) => { if (state.settingsView && state.settingsView.dirty()) e.preventDefault(); });
   go();
   // the top bar and the rail keep their own, slower refresh
@@ -1175,7 +1217,7 @@ function overview(main) {
     }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, 15000);
+  pageTimer(load, 15000);
 }
 
 // previous loads the longer range once every five minutes, to compare the
@@ -1499,7 +1541,7 @@ function drawOverview(d, { range, metric, seg, mseg }) {
   const privRows = [
     ["Query logging", pv.query_log ? (pv.query_log_full_ip ? "On, full IP" : "On, masked IP") : "Off", pv.query_log ? "warn" : "ok"],
     ["Archived queries", pv.query_log_days ? `${pv.query_log_days} days` : "Never", pv.query_log_days ? "warn" : "ok"],
-    ["Source IP on disk", pv.query_log_days ? (pv.archive_full_ip ? "Full" : "Masked") : "Never", pv.query_log_days ? "warn" : "ok"],
+    ["Source IP on disk", pv.query_log_days ? (pv.archive_full_ip_check === "checking" ? "Checking archived records" : pv.archive_full_ip_check === "failed" ? "Status unavailable" : pv.archive_full_ip_until ? `Masked; full in earlier files until ${pv.archive_full_ip_until}` : pv.archive_full_ip ? "Full" : "Masked") : "Never", pv.query_log_days ? "warn" : "ok"],
     ["dnstap export", pv.query_export ? "On" : "Off", pv.query_export ? "warn" : "ok"],
     ["Source IP forwarded", "Never", "ok"],
     ["Telemetry", "None", "ok"],
@@ -1535,7 +1577,8 @@ function capabilitiesCard(st, open) {
     ["Network & reliability", [
       ["lock", "Encrypted DNS", enc.length ? "ok" : "idle", enc.length ? enc.join(" \u00b7 ") : "Off", "#/settings/encryption"],
       ["network", "Cluster", cl.role ? "ok" : "idle", cl.role === "primary" ? `Primary \u00b7 ${plural((cl.nodes || []).length, "node")}` : cl.role === "follower" ? "Follower" : "Standalone", "#/nodes"],
-      ["network", "Anycast", f.anycast === "announced" ? "ok" : f.anycast === "withdrawn" ? "warn" : "idle", f.anycast === "announced" ? "Announced" : f.anycast === "withdrawn" ? "Withdrawn" : "Off", "#/nodes"],
+      ["network", "Anycast", f.anycast === "announced" ? (f.anycast_degraded ? "warn" : "ok") : f.anycast === "withdrawn" ? "warn" : "idle",
+        f.anycast === "announced" ? (f.anycast_degraded ? "Announced, degraded" : "Announced") : f.anycast === "withdrawn" ? "Withdrawn" : "Off", "#/nodes"],
       ["shield", "Abuse protection", f.rrl || f.cookies ? "ok" : "warn", [f.rrl && "RRL", f.cookies && "DNS Cookies"].filter(Boolean).join(" \u00b7 ") || "Off", "#/settings/access"],
       ["info", "Public status page", f.status_page ? "ok" : "idle", f.status_page ? "On" : "Off", "#/settings/encryption?focus=status.enabled"],
     ]],
@@ -1761,7 +1804,7 @@ function upstreamsPage(main) {
       const tile = (color, ic, label, value, unit, note) => kpiCard(color, ic, label, value, unit, null, note, null, true);
       fill(body, upMode(rec),
         h("div", { class: "dash" },
-        tile("var(--c3)", "shieldcheck", "Healthy", `${healthyN}/${upstreams.length}`, null, healthyN === upstreams.length ? "all responding" : "some failing"),
+        tile("var(--c3)", "shieldcheck", "Healthy", `${healthyN}/${upstreams.length}`, null, healthyN === upstreams.length ? "none failing" : "some failing"),
         tile("var(--c1)", "bolt", primaries ? "Primary latency" : "Fallback latency", lats.length ? fmt.ms(sum(lats) / lats.length) : "–", lats.length ? "ms" : null, "average, smoothed"),
         tile("var(--c2)", "layers", "Success rate", q ? fmt.pct(1 - errs / q) : "–", null, `${fmt.int(errs)} errors`),
         tile("var(--c1)", "bars", "Queries sent", fmt.short(q), null, "since start")),
@@ -1779,7 +1822,7 @@ function upstreamsPage(main) {
     } catch (e) { if (e.status !== 401) fill(body, errorBox(e)); }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, 15000);
+  pageTimer(load, 15000);
 }
 
 // upMode says how queries are resolved, and when the upstream resolvers
@@ -1797,7 +1840,8 @@ function noUpstreams(rec, f) {
   const go = (href, text, primary) => h("a", { class: "btn" + (primary ? " primary" : ""), href }, text);
   if (rec) {
     return h("section", { class: "card" }, h("h2", null, "Recursive resolution, no upstream resolvers"),
-      h("p", { style: { margin: 0 } }, "Every query is resolved directly from the root and authoritative name servers. No upstream resolver receives any query."),
+      h("p", { style: { margin: 0 } }, "Queries not answered from the cache or local records are resolved directly from the root and authoritative name servers. ",
+        f.local_forward ? `Only names under the ${f.local_forward === 1 ? "forward zone go" : f.local_forward + " forward zones go"} to other servers: the ones set for ${f.local_forward === 1 ? "it" : "them"}.` : "No other resolver receives any query."),
       h("p", { class: "small muted", style: { margin: 0 } }, f.fallback
         ? "Fallback to upstream resolvers is on, but none is configured: a query whose authoritative name servers cannot be reached fails instead of being forwarded. On networks that intercept DNS, use another DNSNova instance as the upstream resolver."
         : "To forward queries whose authoritative name servers cannot be reached instead of failing them, turn on fallback and add upstream resolvers."),
@@ -1835,6 +1879,13 @@ function tracePage(main) {
   // private locality: ask every zone below the top-level domains through one exit
   const exits = (state.locality && state.locality.enabled ? state.locality.exits : []).map((e) => e.name);
   const exit = h("select", { "aria-label": "Through an exit (optional)" }, h("option", { value: "" }, "This server"), exits.map((n) => h("option", { value: n, selected: p.exit === n }, n)));
+  // the exits as they are now (private locality may have been turned on or
+  // off since the dashboard was opened)
+  api("GET", "/locality").then((l) => {
+    state.locality = l;
+    const now = (l && l.enabled ? l.exits : []).map((e) => e.name), sel = exit.value || p.exit || "";
+    fill(exit, h("option", { value: "" }, "This server"), now.map((n) => h("option", { value: n, selected: sel === n }, n)));
+  }).catch(() => {});
   exit.style.maxWidth = "220px";
   const out = h("div", { style: { display: "flex", flexDirection: "column", gap: "18px" } });
   const btn = h("button", { type: "submit", class: "btn primary" }, "Trace");
@@ -1974,7 +2025,7 @@ function localityPage(main) {
     } catch (e) { if (e.status !== 401) fill(body, errorBox(e)); }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, 15000);
+  pageTimer(load, 15000);
 }
 
 // localityOff: the Private locality page while it is off: what it does,
@@ -2073,15 +2124,27 @@ function dnssecPage(main) {
             h("td", { class: "r" }, h("button", { type: "button", class: "btn small", onclick: async () => {
               try { await setList("recursion.negative_trust_anchors", (cur) => cur.filter((x) => x !== n)); toast(`${n}: validated again`); load(); } catch (e) { toast(e.message, "err"); }
             } }, "Validate again")))))))
-            : h("p", { class: "muted", style: { margin: 0 } }, "None. Every signed domain is checked."),
+            : h("p", { class: "muted", style: { margin: 0 } }, d.enabled ? "No DNSSEC exceptions configured: every signed domain is validated." : "No DNSSEC exceptions configured. DNSSEC validation is off."),
           h("p", { class: "small muted" }, "Negative trust anchors (RFC 7646): domains whose answers are passed on without the DNSSEC check. They are kept in recursion.negative_trust_anchors, with the other settings and their history.")));
     } catch (e) { if (e.status !== 401) fill(body, errorBox(e)); }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible" && !body.querySelector("input")) load(); }, 15000);
+  pageTimer(() => { if (!body.querySelector("input")) load(); }, 15000);
 }
 
 // ---------- nodes (cluster) ----------
+
+const PROTO_LABEL = { udp: "UDP", tcp: "TCP", dot: "DoT", doh: "DoH", doq: "DoQ" };
+
+// anycastCell: the announcement, and the protocols failing their check
+// while the route stays announced (degraded).
+function anycastCell(any, failing) {
+  const pill = ([cls, label]) => h("span", { class: "state " + cls }, h("span", { class: "dot " + cls }), label);
+  if (any === "announced" && failing.length) {
+    return [pill(["warn", "Degraded"]), h("span", { class: "small warn" }, " \u00b7 " + failing.map((p) => PROTO_LABEL[p] || p).join(", ") + " not answering")];
+  }
+  return any === "announced" ? pill(["ok", "Announced"]) : any === "withdrawn" ? pill(["warn", "Withdrawn"]) : pill(["idle", "Off"]);
+}
 
 function nodesPage(main) {
   const body = h("div", { style: { display: "flex", flexDirection: "column", gap: "18px" } }, h("p", { class: "muted" }, "Loading…"));
@@ -2098,28 +2161,34 @@ function nodesPage(main) {
       const [c, st] = await Promise.all([api("GET", "/cluster"), api("GET", "/status")]);
       state.cluster = c;
       state.status = st;
-      // this node's anycast announcement, shown whatever its role
+      // this node's anycast announcement, shown whatever its role, with the
+      // check of every protocol it listens on
       const any = (st.features || {}).anycast || "";
-      const anyPill = any === "announced" ? pill(["ok", "Announced"]) : any === "withdrawn" ? pill(["warn", "Withdrawn"]) : pill(["idle", "Off"]);
+      const checks = st.anycast_checks;
+      const anyPill = anycastCell(any, ((checks && checks.protocols) || []).filter((p) => !p.ok).map((p) => p.protocol));
+      const checkRow = checks ? h("div", null, h("dt", null, "Protocol checks"), h("dd", null,
+        checks.protocols.map((p, i) => [i ? " \u00b7 " : "", h("span", { class: p.ok ? "" : "err", title: (p.ok ? "Answering since " : "Not answering since ") + fmt.time(p.since, "full") }, h("span", { class: "dot lit " + (p.ok ? "ok" : "err"), style: { marginRight: "5px" } }), PROTO_LABEL[p.protocol] || p.protocol)]),
+        h("span", { class: "muted small" }, ` \u00b7 checked ${fmt.ago(checks.checked)}, every ${checks.every} seconds`))) : null;
       if (!c.role) {
         const docs = PROJECT + "/blob/main/docs/cluster.md";
         fill(body, h("section", { class: "card" }, h("h2", null, "Standalone node"),
-          h("dl", { class: "kvs" }, h("div", null, h("dt", null, "Anycast"), h("dd", null, anyPill))),
+          h("dl", { class: "kvs" }, h("div", null, h("dt", null, "Anycast"), h("dd", null, anyPill)), checkRow),
           h("p", { style: { margin: 0 } }, "In a cluster, configuration changes made on the primary reach every follower within seconds, and this page shows each node\u2019s health, configuration version, software version, certificate, and anycast announcement. The primary can send every node\u2019s alerts, and with anycast a node that stops resolving withdraws its route automatically."),
           h("p", { class: "small muted", style: { margin: 0 } }, "A node\u2019s role is set in its own host configuration file ([cluster]), together with its node-specific listeners."),
           h("div", { class: "row" }, h("a", { class: "btn primary", href: docs, target: "_blank", rel: "noopener noreferrer" }, "Cluster deployment guide"), h("a", { class: "btn", href: "#/settings/admin?focus=file" }, "Edit the configuration file"))));
         return;
       }
       if (c.role === "follower") {
-        const ok = !c.sync_error;
+        const ok = !c.sync_error, synced = !!c.last_sync;
         fill(body, h("section", { class: "card" },
           h("h2", null, c.name, c.region ? h("span", { class: "muted small" }, " · " + c.region) : null),
           h("dl", { class: "kvs" },
             h("div", null, h("dt", null, "Follows"), h("dd", { class: "mono" }, (c.primary_name ? c.primary_name + " · " : "") + c.primary)),
-            h("div", null, h("dt", null, "Last sync"), h("dd", null, pill(ok ? ["ok", "Synced"] : ["err", "Sync failed"]), " ", fmt.ago(c.last_sync))),
+            h("div", null, h("dt", null, "Last sync"), h("dd", null, !ok ? [pill(["err", "Sync failed"]), " ", synced ? "last synced " + fmt.ago(c.last_sync) : "never synced"]
+              : synced ? [pill(["ok", "Synced"]), " ", fmt.ago(c.last_sync)] : pill(["idle", "Waiting for first sync"]))),
             h("div", null, h("dt", null, "Settings version"), h("dd", { class: "mono" }, c.config_hash ? c.config_hash.slice(0, 12) : "–")),
             h("div", null, h("dt", null, "Set on this node"), h("dd", { class: "mono small" }, (c.overrides || []).join(", ") || "nothing")),
-            h("div", null, h("dt", null, "Anycast"), h("dd", null, anyPill))),
+            h("div", null, h("dt", null, "Anycast"), h("dd", null, anyPill)), checkRow),
           ok ? null : h("p", { class: "notice warn small" }, h("span", { class: "mono" }, c.sync_error), " This node keeps serving with the last configuration it applied.")));
         return;
       }
@@ -2140,7 +2209,7 @@ function nodesPage(main) {
             h("td", { class: "muted", "data-label": "Region" }, n.region || "–"),
             h("td", { class: "mono small", "data-label": "Address" }, n.address || "–"),
             h("td", { "data-label": "Settings", title: n.config_error || (n.overrides || []).join(", ") }, n.config_error ? h("span", { class: "err" }, "Refused") : n.in_sync ? "Current" : h("span", { class: "warn" }, "Behind")),
-            h("td", { "data-label": "Anycast" }, n.anycast === "announced" ? pill(["ok", "Announced"]) : n.anycast === "withdrawn" ? pill(["warn", "Withdrawn"]) : h("span", { class: "muted" }, "–")),
+            h("td", { "data-label": "Anycast" }, n.anycast ? anycastCell(n.anycast, n.anycast_degraded || []) : h("span", { class: "muted" }, "–")),
             h("td", { class: "mono small" + (versions.length > 1 && n.version !== nodes[0].version ? " warn" : ""), "data-label": "Version" }, n.version),
             h("td", { "data-label": "Certificate" }, certCell(n.cert_until)),
             h("td", { class: "muted", "data-label": "Last seen" }, n.self ? "now" : fmt.ago(n.last_seen)))))))),
@@ -2148,7 +2217,7 @@ function nodesPage(main) {
     } catch (e) { if (e.status !== 401) fill(body, errorBox(e)); }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, 10000);
+  pageTimer(load, 10000);
 }
 
 function lookupTable(results) {
@@ -2178,7 +2247,9 @@ function lookupPage(main) {
           fill(out, h("p", { class: "muted" }, "Asking…"));
           try {
             const r = await api("POST", "/tools/lookup", { name: name.value, type: type.value });
-            fill(out, lookupTable(r.results));
+            fill(out, (r.results || []).length ? lookupTable(r.results)
+              : h("p", { class: "empty small" }, "No upstream resolvers are configured: queries are resolved recursively. ",
+                h("a", { href: "#/tools/trace" }, "Trace a lookup"), " to follow one, or ", h("a", { href: "#/settings/dns?focus=upstream.primary" }, "add upstream resolvers"), "."));
           } catch (e) { fill(out, errorBox(e)); }
           btn.disabled = false;
         },
@@ -2240,15 +2311,17 @@ function qlTable(entries, withDate, pick) {
 const fmtBytes = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 
 function queryLogPage(main) {
+  const nav = state.nav;
   const box = h("div", { style: { display: "flex", flexDirection: "column", gap: "16px" } }, h("p", { class: "muted" }, "Loading…"));
   main.append(pageHead("Query log", "Status"), box);
   (async () => {
     try {
       const r = await api("GET", "/querylog?limit=1");
+      if (nav !== state.nav) return; // left meanwhile
       if (r.archive && r.archive.on) {
         archiveView(box, r.archive, r.files || []);
-        box.prepend(liveCaptureCard(r.state, () => { box.replaceChildren(); liveLogView(box); }, () => queryLogPage(fill(main))));
-      } else { box.replaceChildren(); liveLogView(box); }
+        box.prepend(liveCaptureCard(r.state, () => { box.replaceChildren(); liveLogView(box, nav); }, () => state.reloadPage(nav)));
+      } else { box.replaceChildren(); liveLogView(box, nav); }
       if (r.dnstap && r.dnstap.on) box.prepend(tapNotice(r.dnstap));
     } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
   })();
@@ -2302,6 +2375,9 @@ function archiveView(box, ar, files) {
       h("div", { class: "pagehead" }, h("h2", null, h("span", { class: "dot warn", style: { marginRight: "8px" } }), `Every query is kept for ${ar.days} ${ar.days === 1 ? "day" : "days"}`),
         h("a", { class: "btn", href: QUERY_RECORDS_LINK }, "Settings")),
       h("p", { style: { margin: 0 } }, ar.full_ip ? h("strong", { class: "warn" }, "Full client addresses are kept. ") : "Client addresses are shortened (203.0.113.x, 2001:db8:1::/48). ",
+        ar.full_ip_until ? h("strong", { class: "warn" }, `Files written while full addresses were kept still have them, until they are deleted on ${ar.full_ip_until}. `) : null,
+        ar.full_ip_check === "checking" ? h("strong", { class: "warn" }, "Checking whether files written by an earlier version have full addresses. ")
+          : ar.full_ip_check === "failed" ? h("strong", { class: "warn" }, "Some archived files could not be read, so whether they have full addresses is unknown; they are checked again every hour. ") : null,
         `${fmt.int(ar.files)} ${ar.files === 1 ? "file" : "files"}, ${fmtBytes(ar.bytes)} on disk. The status page tells visitors that queries are kept.`),
       warn),
     h("section", { class: "card" },
@@ -2344,7 +2420,7 @@ function archiveView(box, ar, files) {
 }
 
 // liveLogView is the in-memory query log, started by hand for a while.
-function liveLogView(main) {
+function liveLogView(main, nav = state.nav) {
   const head = h("section", { class: "card" });
   const filter = h("input", { type: "search", placeholder: "Filter by domain or client", "aria-label": "Filter by domain or client", spellcheck: "false" });
   const table = h("div");
@@ -2426,10 +2502,14 @@ function liveLogView(main) {
   const stop = async () => {
     try { await api("DELETE", "/querylog"); toast("Live capture stopped and its queries deleted"); load(true); } catch (e) { toast(e.message, "err"); }
   };
-  // load fetches the newest queries; force shows them even while held.
+  // load fetches the newest queries; force shows them even while held. A
+  // reply to an earlier request (an older filter) is dropped.
+  let seq = 0;
   const load = async (force) => {
+    const my = ++seq;
     try {
       const r = await api("GET", "/querylog?limit=500&q=" + encodeURIComponent(filter.value));
+      if (my !== seq || nav !== state.nav) return;
       const was = st && st.on;
       st = r.state;
       if (!head.childNodes.length || was !== st.on) { drawHead(); showNote(); }
@@ -2453,7 +2533,7 @@ function liveLogView(main) {
   let deb;
   filter.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(() => load(true), 250); });
   load(true);
-  state.timer = setInterval(() => { if (document.visibilityState === "visible" && st && st.on) load(false); }, 5000);
+  pageTimer(() => { if (st && st.on) load(false); }, 5000, nav);
 }
 
 // ---------- newly observed domains ----------
@@ -2467,7 +2547,7 @@ function newDomainsPage(main) {
       if (!r.on) {
         fill(box, h("section", { class: "card" }, h("h2", null, "Domain monitoring is off"),
           h("p", { style: { margin: 0 } }, "DNSNova can tell when a domain is looked up here for the first time. Phishing and malware mostly use domains registered days before, which nobody on a network has asked for until then; a first lookup is often the first sign."),
-          h("p", { class: "small muted", style: { margin: 0 } }, "It keeps no list of domains, only hashes, and reports what it finds here and to your alert destinations."),
+          h("p", { class: "small muted", style: { margin: 0 } }, "Domains already seen are kept as hashes, from which no domain can be read back. The recent first lookups are listed here by name, held in memory, and can be sent to your alert destinations."),
           h("div", null, h("a", { class: "btn primary", href: "#/settings/filter?focus=nod.enabled" }, "Turn it on in Filtering"))));
         return;
       }
@@ -2491,7 +2571,7 @@ function newDomainsPage(main) {
     } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
   };
   load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible") load(); }, 15000);
+  pageTimer(load, 15000);
 }
 
 // ---------- setup guide ----------
@@ -2504,7 +2584,7 @@ function guidePage(main) {
   (async () => {
     try {
       const info = await api("GET", "/guide");
-      if (!(info.plain || []).length && !info.doh && !info.dot) {
+      if (!(info.plain || []).length && !info.doh && !info.dot && !info.doq) {
         fill(body, h("p", { class: "notice" }, "Unencrypted DNS listens only on this host, so no other device can use it yet. Add an address devices can reach to the ", h("a", { href: "#/settings/encryption?focus=server.listen" }, "unencrypted DNS listeners"), "."));
         return;
       }
@@ -2596,7 +2676,14 @@ const SETTINGS = {
         { key: "filter.listen", label: "Filtered unencrypted DNS listeners", type: "list", help: "Addresses that filter DNS over UDP and TCP, such as a second IP address on port 53. Must differ from the standard listeners.", show: (v) => v["filter.enabled"] && !v["filter.all"] },
         { key: "filter.all", label: "Filter all DNS endpoints", type: "bool", help: "Every endpoint filters, for a home or office resolver where every client should be filtered.", show: (v) => v["filter.enabled"] },
       ] },
-      { title: "Blocklists", action: ["Refresh blocklists", async () => { const st = await api("POST", "/filter/update"); toast(`${st.rules.toLocaleString()} rules in force`); }], fields: [
+      { title: "Blocklists", action: ["Refresh blocklists", async () => {
+        const since = Date.now() - 1000;
+        const st = await api("POST", "/filter/update");
+        const lists = st.lists || [];
+        const fresh = lists.filter((l) => l.updated && new Date(l.updated).getTime() >= since).length;
+        const failed = lists.filter((l) => l.error && l.checked && new Date(l.checked).getTime() >= since);
+        toast(`${fresh} of ${lists.length} ${lists.length === 1 ? "list" : "lists"} downloaded` + (failed.length ? `; ${failed.length} failed and ${failed.length === 1 ? "keeps its" : "keep their"} previous copy` : "") + ` · ${st.rules.toLocaleString()} rules in force`, failed.length ? "err" : undefined);
+      }], fields: [
         { key: "filter.lists", label: "Blocklists", type: "list", help: "List URLs, one per line: adblock domain rules, hosts files, RPZ zones, or plain domains. Preset: ShieldNova, with few false positives, free to use with DNSNova, commercially too (other uses need its license).", show: (v) => v["filter.enabled"] },
         { key: "filter.update_interval", adv: true, label: "Refresh interval", type: "text", help: "Such as 24h. A failed or much shorter download keeps the list in use.", show: (v) => v["filter.enabled"] },
       ] },
@@ -2697,7 +2784,7 @@ const SETTINGS = {
         { key: "alerts.servfail_ratio", label: "SERVFAIL ratio", type: "number", help: "Alert when this share of responses over five minutes is SERVFAIL, such as 0.05 for 5% (0: off). DNSSEC validation failures are counted separately.", show: (v) => v["alerts.enabled"] },
         { key: "alerts.servfail_min_queries", adv: true, label: "SERVFAIL minimum volume", type: "number", help: "Responses within five minutes before the ratio counts, so a quiet server does not alert on a handful.", show: (v) => v["alerts.enabled"] },
         { key: "alerts.servfail_for", adv: true, label: "SERVFAIL duration", type: "text", help: "How long the ratio must stay above the threshold.", show: (v) => v["alerts.enabled"] },
-        { key: "alerts.latency_p95", label: "p95 response time", type: "text", help: "Alert when the 95th-percentile response time of uncached queries over five minutes exceeds this threshold, such as 500ms: at least 5% of them are slower (0s: off).", show: (v) => v["alerts.enabled"] },
+        { key: "alerts.latency_p95", label: "p95 response time", type: "text", help: "Alert when the 95th-percentile response time of uncached queries over five minutes exceeds this threshold, such as 500ms (0s: off). The percentile is estimated from response-time buckets.", show: (v) => v["alerts.enabled"] },
         { key: "alerts.latency_min_queries", adv: true, label: "p95 minimum volume", type: "number", help: "Uncached queries within five minutes before the threshold counts.", show: (v) => v["alerts.enabled"] },
         { key: "alerts.latency_for", adv: true, label: "p95 duration", type: "text", help: "How long the threshold must be exceeded.", show: (v) => v["alerts.enabled"] },
         { key: "alerts.dnssec_failures", label: "DNSSEC validation failures", type: "number", help: "Validation failures within five minutes that trigger an alert naming the domains (0: off).", show: (v) => v["alerts.enabled"] && v["recursion.enabled"] && v["recursion.dnssec"] },
@@ -2756,6 +2843,10 @@ const PAGES_BY_ROUTE = {
 
 async function settingsPage(main, id) {
   const page = SETTINGS[id];
+  // this visit: a response or an Apply that comes back after the user
+  // left draws and registers nothing
+  const nav = state.nav, here = route();
+  const current = () => state.nav === nav;
   const focus = focusParam(location.hash);
   if (focus) {
     state.focusKey = focus;
@@ -2772,16 +2863,22 @@ async function settingsPage(main, id) {
   let cfg;
   try {
     cfg = await api("GET", "/config");
+    if (!current()) return;
   } catch (e) {
+    if (!current()) return;
     if (e.status !== 401) fill(holder, errorBox(e));
     return;
   }
   const cur = Object.fromEntries(cfg.settings.map((x) => [x.key, x.value]));
-  const form = { hash: cfg.hash, cur, val: { ...cur }, rows: {}, problems: {} };
+  // forced: fields shown on request (a search result, a link) although
+  // other settings make them have no effect; they stay shown, with a note
+  const form = { hash: cfg.hash, cur, val: { ...cur }, rows: {}, problems: {}, forced: new Set() };
+  const follower = state.cluster && state.cluster.role === "follower";
   const parts = [];
   if (page.certificate) parts.push(await certificateCard());
   if (page.filterStatus) parts.push(await filterCard(), whyCard());
-  const alertParts = page.alerts ? await alertCards() : null;
+  const alertParts = page.alerts ? await alertCards(nav) : null;
+  if (!current()) return;
   if (alertParts) parts.push(alertParts.status, alertParts.history, alertParts.destinations);
   const sectionCards = [], advFolds = [];
   for (const sec of page.sections) {
@@ -2805,22 +2902,32 @@ async function settingsPage(main, id) {
     sectionCards.push([card, sec]);
     parts.push(card);
   }
+  // a follower's settings come from the primary: shown, not edited here
+  // (refresh keeps every control disabled)
+  if (follower) for (const [card] of sectionCards) card.classList.add("readonly");
   if (id === "encryption") parts.push(clientAddresses(cur));
   const review = h("section", { class: "review", "aria-live": "polite", "aria-label": "Changes" });
   parts.push(review);
-  if (id === "admin") parts.push(...accountCards(), historyCard(), fileCard(cfg.hash));
+  const file = id === "admin" ? fileCard(cfg.hash) : null;
+  if (id === "admin") parts.push(...accountCards(), historyCard(), file);
   fill(holder, ...parts);
 
   let previewSeq = 0;
   const refresh = () => {
+    const visible = (f) => !f.show || f.show(form.val) || form.forced.has(f.key);
     for (const { f, row } of Object.values(form.rows)) {
-      row.el.hidden = f.show ? !f.show(form.val) : false;
+      row.el.hidden = !visible(f);
+      const idle = form.forced.has(f.key) && f.show && !f.show(form.val);
+      let note = row.el.querySelector(".condnote");
+      if (idle && !note) (row.el.querySelector(".text") || row.el).append(note = h("p", { class: "condnote" }, "No effect with the other settings on this page as they are now."));
+      if (note) note.hidden = !idle;
       row.sync();
+      if (follower) for (const c of row.el.querySelectorAll("input,select,textarea,button")) c.disabled = true;
     }
     // a section whose fields are all hidden is hidden too
-    for (const [card, sec] of sectionCards) card.hidden = sec.fields.every((f) => f.show && !f.show(form.val));
+    for (const [card, sec] of sectionCards) card.hidden = !sec.fields.some(visible);
     for (const [adv, names, fields] of advFolds) {
-      const shown = fields.filter((f) => !f.show || f.show(form.val));
+      const shown = fields.filter(visible);
       adv.hidden = !shown.length;
       names.textContent = advSummary(shown, form.val);
     }
@@ -2859,6 +2966,7 @@ async function settingsPage(main, id) {
         try {
           const r = await api("PATCH", "/config", { hash: form.hash, set });
           toast(`Saved ${r.changes.length} change${r.changes.length === 1 ? "" : "s"}`);
+          if (!current()) return; // saved; the page now open is another
           if (JSON.stringify(changed()) === JSON.stringify(set)) return state.reloadPage();
           // edited while it was applied: what was applied is now current,
           // the later edits stay as unsaved changes
@@ -2866,6 +2974,7 @@ async function settingsPage(main, id) {
           form.hash = r.hash;
           refresh();
         } catch (e) {
+          if (!current()) return toast(e.message, "err");
           showApplyError(e, list);
           apply.disabled = false;
         }
@@ -2882,7 +2991,10 @@ async function settingsPage(main, id) {
     const probs = {};
     for (const p of e.data.problems || []) if (p.key) (probs[p.key] ||= []).push(p.message);
     setProblems(probs);
-    if (e.status === 409) {
+    if (e.status === 409 && e.data.follower) {
+      fill(list, h("p", { class: "notice warn" }, "This node follows ", h("strong", null, (state.cluster && (state.cluster.primary_name || state.cluster.primary)) || "a cluster primary"),
+        ": change these settings there. Settings for this node only go in its own configuration file."));
+    } else if (e.status === 409) {
       fill(list, h("p", { class: "notice warn" }, "The configuration was changed elsewhere since this page was opened. ",
         h("button", { type: "button", class: "btn small", onclick: () => { if (!changed() || !Object.keys(changed()).length || confirm("Reload the current configuration and discard your unsaved changes?")) state.reloadPage(); } }, "Reload")));
     } else {
@@ -2900,8 +3012,8 @@ async function settingsPage(main, id) {
   const focusOn = (key) => {
     if (form.rows[key]) {
       const el = form.rows[key].row.el;
-      el.hidden = false;
-      el.closest("section")?.removeAttribute("hidden"); // a field shown on request, in a section otherwise hidden
+      form.forced.add(key); // shown on request, in a section otherwise hidden too
+      refresh();
       el.closest("details")?.setAttribute("open", "");
       el.scrollIntoView({ block: "center" });
       el.classList.remove("flash");
@@ -2919,7 +3031,7 @@ async function settingsPage(main, id) {
   };
   if (state.focusKey) focusOn(state.focusKey);
   state.focusKey = null;
-  state.settingsView = { route: route(), title: page.title, focus: focusOn, dirty: () => Object.keys(changed()).length };
+  state.settingsView = { route: here, title: page.title, focus: focusOn, dirty: () => Object.keys(changed()).length + (file && file.dirty() ? 1 : 0) };
 }
 
 // advSummary names the settings folded under "Advanced", with their values
@@ -3180,9 +3292,24 @@ function labelFor(key) {
   return key;
 }
 
+const RETENTION_HOURS = { "24h": 24, "7d": 168, "30d": 720 };
+
+// CHANGE_NOTES: what a change does beyond its value, said before it is
+// applied (files deleted, what stays as it was).
+const CHANGE_NOTES = {
+  "log.query_days": (from, to) => from > 0 && !to ? "Deletes every archived query file."
+    : from > to && to > 0 ? `Deletes the archived query files older than ${to} ${to === 1 ? "day" : "days"}.` : null,
+  "log.query_full_ip": (from, to) => from && !to ? "Applies to queries archived from now on; files written until now keep full addresses until they are deleted." : null,
+  "stats.retention": (from, to) => (RETENTION_HOURS[to] || 0) < (RETENTION_HOURS[from] || 0) ? "Drops the overview history older than that." : null,
+};
+
 function changeList(changes, labelOf = labelFor) {
-  return h("ul", { class: "changes" }, changes.map((c) => h("li", null,
-    h("span", { class: "k" }, labelOf(c.key)), h("span", { class: "from" }, fmt.value(c.from)), h("span", { class: "muted", "aria-label": "changes to" }, "→"), h("span", { class: "to" }, fmt.value(c.to)))));
+  return h("ul", { class: "changes" }, changes.map((c) => {
+    const note = CHANGE_NOTES[c.key] && CHANGE_NOTES[c.key](c.from, c.to);
+    return h("li", null,
+      h("span", { class: "k" }, labelOf(c.key)), h("span", { class: "from" }, fmt.value(c.from)), h("span", { class: "muted", "aria-label": "changes to" }, "→"), h("span", { class: "to" }, fmt.value(c.to)),
+      note ? h("span", { class: "note small warn" }, note) : null);
+  }));
 }
 
 function problemsBox(e, labelOf = labelFor) {
@@ -3283,17 +3410,26 @@ async function allowPrivate(name) {
   toast(`${name} may now point into this network`);
 }
 
+// clientAddresses lists the addresses clients use, as the server works them
+// out for the status page and the setup guide (ports other than the
+// standard ones, DoH behind a reverse proxy): one source for all of them.
 function clientAddresses(cur) {
-  const d = (cur["tls.domains"] || [])[0];
-  const rows = [];
-  if (d && cur["dot.listen"].length) rows.push(["DNS over TLS", d]);
-  if (d && cur["doq.listen"].length) rows.push(["DNS over QUIC", "quic://" + d]);
-  if (d && cur["doh.https_listen"].length) rows.push(["DNS over HTTPS", `https://${d}${cur["doh.path"]}`]);
-  if (d && cur["status.enabled"] && (cur["doh.https_listen"].length || cur["doh.listen"])) rows.push(["Status page", `https://${d}/`]);
-  return h("section", { class: "card", "aria-label": "Addresses for clients" }, h("h2", null, "Addresses for clients"),
-    rows.length ? [rows.map(([k, v]) => h("div", { class: "copyrow" }, h("span", { class: "k" }, k), h("code", null, v), h("button", { type: "button", class: "btn small", onclick: () => copy(v) }, "Copy"))),
-      h("p", { class: "small muted", style: { margin: 0 } }, "Steps for each kind of device: ", h("a", { href: "#/tools/guide" }, "Setup guide"), ".")]
-      : h("p", { class: "empty small", style: { margin: 0 } }, "Set a domain and turn on a protocol to get addresses for your devices."));
+  const box = h("div", { style: { display: "flex", flexDirection: "column", gap: "10px" } }, h("p", { class: "muted small", style: { margin: 0 } }, "Loading…"));
+  (async () => {
+    try {
+      const info = await api("GET", "/guide");
+      const rows = [];
+      if (info.dot) rows.push(["DNS over TLS", info.dot]);
+      if (info.doq) rows.push(["DNS over QUIC", info.doq]);
+      if (info.doh) rows.push(["DNS over HTTPS", info.doh]);
+      if (info.doh && cur["status.enabled"]) rows.push(["Status page", new URL(info.doh).origin + "/"]);
+      fill(box, rows.length ? [rows.map(([k, v]) => h("div", { class: "copyrow" }, h("span", { class: "k" }, k), h("code", null, v), h("button", { type: "button", class: "btn small", onclick: () => copy(v) }, "Copy"))),
+        info.encrypted ? null : h("p", { class: "small muted", style: { margin: 0 } }, "They work once the certificate is ready."),
+        h("p", { class: "small muted", style: { margin: 0 } }, "Steps for each kind of device: ", h("a", { href: "#/tools/guide" }, "Setup guide"), ".")]
+        : h("p", { class: "empty small", style: { margin: 0 } }, "Set a domain and turn on a protocol to get addresses for your devices."));
+    } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
+  })();
+  return h("section", { class: "card", "aria-label": "Addresses for clients" }, h("h2", null, "Addresses for clients"), box);
 }
 
 // ---------- admin page: account, history, file ----------
@@ -3315,18 +3451,32 @@ const DESTINATIONS = [
 
 const SEVERITY = { critical: ["err", "Critical"], warning: ["warn", "Warning"] };
 
-async function alertCards() {
+// checkedLine says when the alert checks last ran: with no active alerts,
+// a check that stopped running would look the same as a quiet server.
+// active: alerts are listed above, so only when the checks ran is said.
+function checkedLine(a, active) {
+  const pill = ([cls, label]) => h("span", { class: "state " + cls }, h("span", { class: "dot " + cls }), label);
+  const every = a.every || 30;
+  const age = a.checked ? (Date.now() - new Date(a.checked).getTime()) / 1000 : 0;
+  if (a.checked && age > 3 * every) return [pill(["warn", "Checks are not running"]), h("span", { class: "muted small" }, " · last checked " + fmt.ago(a.checked) + (active ? "; the alerts above may be out of date" : ""))];
+  if (active) return [h("span", { class: "muted small" }, a.checked ? `Last checked ${fmt.ago(a.checked)}, every ${every} seconds.` : `First check within ${every} seconds.`)];
+  if (!a.checked) return [pill(["idle", "No active alerts"]), h("span", { class: "muted small" }, ` · first check within ${every} seconds`)];
+  return [pill(["ok", "No active alerts"]), h("span", { class: "muted small" }, ` · last checked ${fmt.ago(a.checked)}, every ${every} seconds`)];
+}
+
+async function alertCards(nav = state.nav) {
   const statusBody = h("div", null, h("p", { class: "muted" }, "Loading…"));
   const destBody = h("div");
   const histBody = h("div");
   const pill = ([cls, label]) => h("span", { class: "state " + cls }, h("span", { class: "dot " + cls }), label);
   let a;
+  let lastTest = null; // the last test notification's results, kept across reloads of this card
   const draw = () => {
     const follower = a.role === "follower";
     // what is wrong now
     fill(statusBody,
       !a.enabled ? h("p", { class: "muted", style: { margin: 0 } }, "Alerts are off. Set up a destination, then turn on ", h("strong", null, "Send alerts"), " below.")
-        : !a.active.length ? h("p", { style: { margin: 0 } }, pill(["ok", "No active alerts"]), h("span", { class: "muted small" }, " · checked every 30 seconds"))
+        : !a.active.length ? h("p", { style: { margin: 0 } }, ...checkedLine(a))
           : h("div", { class: "tablewrap" }, h("table", { class: "stack" },
             h("thead", null, h("tr", null, ["State", "Problem", "Node", "Since"].map((t) => h("th", { scope: "col" }, t)))),
             h("tbody", null, a.active.map((x) => h("tr", null,
@@ -3334,19 +3484,25 @@ async function alertCards() {
               h("td", { class: "head", style: { whiteSpace: "normal" } }, h("div", { style: { textAlign: "left" } }, x.summary, (x.details || []).map((d) => h("div", { class: "small muted", style: { fontWeight: 400 } }, d)))),
               h("td", { class: "muted", "data-label": "Node" }, x.node),
               h("td", { class: "muted", "data-label": "Since" }, fmt.ago(x.since))))))),
-      a.enabled && a.active.some((x) => !x.firing) ? h("p", { class: "small muted" }, "Pending: seen, but not for as long as its setting below asks yet.") : null);
+      a.enabled && a.active.some((x) => !x.firing) ? h("p", { class: "small muted" }, "Pending: seen, but not for as long as its setting below asks yet.") : null,
+      a.enabled && a.active.length ? h("p", { class: "small", style: { margin: 0 } }, ...checkedLine(a, true)) : null);
 
     // where alerts go
     const configured = DESTINATIONS.filter((d) => d.id !== "heartbeat" && a.destinations[d.id] && a.destinations[d.id].set).length;
     const testOut = h("div", { class: "small", "aria-live": "polite" });
+    const showTest = () => lastTest && fill(testOut, lastTest.error ? h("span", { class: "err" }, lastTest.error)
+      : [Object.entries(lastTest.results).map(([ch, res]) => h("div", null, h("strong", null, ch + ": "), res === "ok" ? h("span", { class: "ok" }, "delivered") : h("span", { class: "err" }, res))),
+        h("div", { class: "muted" }, "Sent " + fmt.ago(lastTest.at))]);
+    showTest();
     const test = h("button", { type: "button", class: "btn small", disabled: follower || !a.enabled || !configured, onclick: async () => {
       test.disabled = true;
       fill(testOut, h("span", { class: "muted" }, "Sending…"));
       try {
         const r = await api("POST", "/alerts/test");
-        fill(testOut, Object.entries(r.results).map(([ch, res]) => h("div", null, h("strong", null, ch + ": "), res === "ok" ? h("span", { class: "ok" }, "delivered") : h("span", { class: "err" }, res))));
-        load();
-      } catch (e) { fill(testOut, h("span", { class: "err" }, e.message)); }
+        lastTest = { at: new Date().toISOString(), results: r.results };
+        showTest();
+        load(); // the history: the test is listed there too
+      } catch (e) { lastTest = { at: new Date().toISOString(), error: e.message }; showTest(); }
       test.disabled = false;
     } }, "Send test notification");
     test.title = follower ? "The primary sends this node's alerts" : !configured ? "Set up a destination first" : !a.enabled ? "Turn on Send alerts first" : "";
@@ -3400,7 +3556,7 @@ async function alertCards() {
     try { a = await api("GET", "/alerts"); draw(); } catch (e) { if (e.status !== 401) fill(statusBody, errorBox(e)); }
   };
   await load();
-  state.timer = setInterval(() => { if (document.visibilityState === "visible" && !destBody.querySelector("input")) load(); }, 15000);
+  pageTimer(() => { if (!destBody.querySelector("input")) load(); }, 15000, nav);
   return {
     status: h("section", { class: "card", "aria-label": "Now" }, h("h2", null, "Now"), statusBody),
     destinations: h("section", { class: "card", "aria-label": "Destinations" }, h("h2", null, "Destinations"), destBody),
@@ -3480,7 +3636,13 @@ function diffView(diff) {
   return diff.length ? pre : h("p", { class: "empty small" }, "Identical to the current file.");
 }
 
+// followerNote: a change refused because this node follows a primary.
+const followerNote = () => h("p", { class: "notice warn small" }, "This node follows ",
+  h("strong", null, (state.cluster && (state.cluster.primary_name || state.cluster.primary)) || "a cluster primary"),
+  ": change the configuration there. Settings for this node only go in its own configuration file.");
+
 function historyCard() {
+  const nav = state.nav;
   const body = h("div", null, h("p", { class: "muted small" }, "Loading…"));
   const clear = h("div");
   const card = h("section", { class: "card", "aria-label": "Configuration history" }, h("h2", null, "Configuration history"),
@@ -3519,8 +3681,9 @@ function historyCard() {
                     try {
                       await api("POST", "/config/history/" + encodeURIComponent(v.name) + "/restore", { hash: r.hash });
                       toast("Restored the version from " + fmt.time(v.saved, "full"));
-                      state.reloadPage();
+                      state.reloadPage(nav);
                     } catch (e) {
+                      if (e.status === 409 && e.data.follower) { fill(out, followerNote()); return; }
                       if (e.status !== 409) { out.append(problemsBox(e)); return; }
                       // changed since the diff was shown: show the new one
                       fill(out, h("p", { class: "notice warn small" }, "The configuration changed after these differences were shown. Review them again before restoring."));
@@ -3541,12 +3704,13 @@ function historyCard() {
 }
 
 function fileCard(hash) {
+  const nav = state.nav;
   const ta = h("textarea", { class: "file", spellcheck: "false", "aria-label": "Configuration file" });
   const out = h("div");
-  let base = hash;
+  let base = hash, loaded = null;
   const load = async () => {
     const r = await api("GET", "/config/file");
-    ta.value = r.content;
+    ta.value = loaded = r.content;
     base = r.hash;
   };
   const send = async (preview) => {
@@ -3556,18 +3720,22 @@ function fileCard(hash) {
         fill(out, r.changes.length ? changeList(r.changes) : h("p", { class: "small muted" }, "No setting changes."), diffView(r.diff));
       } else {
         toast("Saved");
-        state.reloadPage();
+        loaded = ta.value;
+        state.reloadPage(nav);
       }
     } catch (e) {
-      fill(out, e.status === 409 ? h("p", { class: "notice warn" }, "The file was changed elsewhere. ", h("button", { type: "button", class: "btn small", onclick: () => load().then(() => fill(out, )) }, "Load the current file")) : problemsBox(e));
+      fill(out, e.status === 409 && e.data.follower ? followerNote() : e.status === 409 ? h("p", { class: "notice warn" }, "The file was changed elsewhere. ", h("button", { type: "button", class: "btn small", onclick: () => load().then(() => fill(out, )) }, "Load the current file")) : problemsBox(e));
     }
   };
   const det = h("details", { ontoggle: () => { if (det.open && !ta.value) load().catch((e) => fill(out, errorBox(e))); } },
     h("summary", null, "Show the file"),
     h("div", { style: { display: "flex", flexDirection: "column", gap: "10px", marginTop: "10px" } }, ta,
       h("div", { class: "row" }, h("button", { type: "button", class: "btn", onclick: () => send(true) }, "Check"), h("button", { type: "button", class: "btn primary", onclick: () => send(false) }, "Save")), out));
-  return h("section", { class: "card", "aria-label": "Edit the configuration file", "data-focus": "file" }, h("h2", null, "Edit the configuration file"),
+  const card = h("section", { class: "card", "aria-label": "Edit the configuration file", "data-focus": "file" }, h("h2", null, "Edit the configuration file"),
     h("p", { class: "muted small", style: { margin: 0 } }, "The whole file, comments included. Every setting is explained in dnsnova.example.toml."), det);
+  // edited and not saved: counted with the page's unsaved changes
+  card.dirty = () => loaded !== null && ta.value !== loaded;
+  return card;
 }
 
 boot();

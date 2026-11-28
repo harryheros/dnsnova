@@ -486,6 +486,7 @@ td.r, th.r { text-align: right; }
 .review .head h2 { flex: 1; }
 .changes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .changes li { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+.changes li .note { flex-basis: 100%; }
 .changes .k { font-weight: 600; min-width: 170px; }
 .changes .from { color: var(--muted); text-decoration: line-through; overflow-wrap: anywhere; }
 .changes .to { font-weight: 600; color: var(--accent); overflow-wrap: anywhere; }
@@ -702,6 +703,7 @@ details.adv[open] > summary .advnames { display: none; }
 .wopt input[type=radio] { margin: 3px 0 0; flex: none; width: 16px; height: 16px; accent-color: var(--accent); }
 .wopt .ctext { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .wopt .ctext > .small:last-child:not(.muted) { margin-top: 2px; }
+.field .condnote { margin: 6px 0 0; font-size: 12.5px; color: var(--warn); }
 .field .info { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-height: 34px; }
 .field .info .mono { overflow-wrap: anywhere; }
 .dcard .empty { margin: 4px 0 2px; line-height: 1.5; }

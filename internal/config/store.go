@@ -31,6 +31,7 @@ type Store struct {
 	hash    string
 	modTime time.Time
 	size    int64
+	now     func() time.Time // the clock for history names (tests)
 }
 
 // NewStore returns a store for path, keeping history in <dir>/history.
@@ -214,14 +215,31 @@ func (s *Store) saveHistory(src []byte) error {
 		return err
 	}
 	base := strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path))
-	// Names sort by time, to the millisecond. Two saves within the same
-	// millisecond (quick edits, scripts, a restore) would get the same name
-	// and the second would replace the first, so step forward to the next
-	// free millisecond: every version is kept and the order stays right.
-	t := time.Now().UTC().Truncate(time.Millisecond)
+	list, err := s.historyLocked()
+	if err != nil {
+		return err
+	}
+	// Names sort by time, to the millisecond, and the newest name sorts
+	// last: a version is named after the later of now and one millisecond
+	// past the newest version kept. Saves within one millisecond (quick
+	// edits, scripts, a restore) and a clock set back keep their order, and
+	// a name freed when old versions are removed is never used again.
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	t := now().UTC().Truncate(time.Millisecond)
+	for _, e := range list {
+		if last, ok := historyTime(base, e.Name); ok {
+			if !t.After(last) {
+				t = last.Add(time.Millisecond)
+			}
+			break // newest first
+		}
+	}
 	var name string
 	for {
-		name = filepath.Join(s.HistoryDir, fmt.Sprintf("%s-%s.toml", base, t.Format("20060102-150405.000")))
+		name = filepath.Join(s.HistoryDir, fmt.Sprintf("%s-%s.toml", base, t.Format(historyLayout)))
 		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
 			break
 		}
@@ -230,14 +248,25 @@ func (s *Store) saveHistory(src []byte) error {
 	if err := writeAtomic(name, src); err != nil {
 		return err
 	}
-	list, err := s.historyLocked()
-	if err != nil {
+	if list, err = s.historyLocked(); err != nil {
 		return err
 	}
 	for i := HistoryLimit; i < len(list); i++ {
 		os.Remove(filepath.Join(s.HistoryDir, list[i].Name))
 	}
 	return nil
+}
+
+const historyLayout = "20060102-150405.000"
+
+// historyTime reads the time in a version's name (<base>-<time>.toml).
+func historyTime(base, name string) (time.Time, bool) {
+	v, ok := strings.CutPrefix(strings.TrimSuffix(name, ".toml"), base+"-")
+	if !ok {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(historyLayout, v)
+	return t, err == nil
 }
 
 // History lists saved versions, newest first.

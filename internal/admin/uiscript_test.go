@@ -367,3 +367,78 @@ func TestUIAssetsExist(t *testing.T) {
 		t.Error("mark-crisp.svg still has the halo")
 	}
 }
+
+// Addresses for clients come from the server (GET /guide), which knows the
+// ports and a reverse proxy, never pieced together from settings.
+func TestUIClientAddressesFromTheServer(t *testing.T) {
+	app := readUI(t, "app.js")
+	body := between(t, app, "function clientAddresses(", "\n}\n")
+	if !strings.Contains(body, `api("GET", "/guide")`) || strings.Contains(body, `cur["tls.domains"]`) || strings.Contains(body, `"quic://"`) {
+		t.Errorf("clientAddresses builds addresses itself:\n%s", body)
+	}
+	guide := between(t, app, "function guidePage(", "\n}\n")
+	if !strings.Contains(guide, "!info.doq") {
+		t.Error("the setup guide calls a DoQ-only server unreachable")
+	}
+}
+
+// A page still loading when the user leaves draws and registers nothing,
+// and reloading a page keeps the top bar (the router draws it).
+func TestUIStalePagesStayQuiet(t *testing.T) {
+	app := readUI(t, "app.js")
+	sp := between(t, app, "async function settingsPage(", "\n}\n")
+	for _, want := range []string{"const nav = state.nav, here = route();", "if (!current()) return;", "route: here,", "if (!current()) return; // saved"} {
+		if !strings.Contains(sp, want) {
+			t.Errorf("settingsPage lacks %q", want)
+		}
+	}
+	if strings.Contains(sp, "route: route()") {
+		t.Error("settingsPage registers itself under whatever page is open by then")
+	}
+	if strings.Contains(app, "queryLogPage(fill(main))") {
+		t.Error("the query log redraws itself without the top bar")
+	}
+}
+
+func readUI(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile("ui/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// between is src from the first start to the end after it.
+func between(t *testing.T, src, start, end string) string {
+	t.Helper()
+	i := strings.Index(src, start)
+	if i < 0 {
+		t.Fatalf("no %q", start)
+	}
+	j := strings.Index(src[i:], end)
+	if j < 0 {
+		t.Fatalf("no end after %q", start)
+	}
+	return src[i : i+j]
+}
+
+// Polling and reloads belong to the visit of the page that started them:
+// every timer goes through pageTimer, and every reload outside the
+// settings form names its visit.
+func TestUITimersAndReloadsBelongToTheirPage(t *testing.T) {
+	app := readUI(t, "app.js")
+	if strings.Contains(app, "state.timer = setInterval") {
+		t.Error("a page sets state.timer itself instead of pageTimer")
+	}
+	for _, want := range []string{"function liveLogView(main, nav = state.nav)", "async function alertCards(nav = state.nav)", "await alertCards(nav)", "state.reloadPage(nav)"} {
+		if !strings.Contains(app, want) {
+			t.Errorf("app.js lacks %q", want)
+		}
+	}
+	for _, re := range []string{`state\.reloadPage\(\);\s*\n\s*\} catch`, `toast\("Saved"\);\s*\n\s*state\.reloadPage\(\)`} {
+		if regexp.MustCompile(re).MatchString(app) {
+			t.Errorf("a reload after an await without its visit: %s", re)
+		}
+	}
+}

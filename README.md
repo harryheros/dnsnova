@@ -2,7 +2,7 @@
 
 > A secure DNS resolver for home networks, offices, and multi-region public DNS services.
 
-[![Version](https://img.shields.io/badge/version-v2.0.0-blue.svg)](https://github.com/harryheros/dnsnova/releases)
+[![Version](https://img.shields.io/badge/version-v2.0.1-blue.svg)](https://github.com/harryheros/dnsnova/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20arm-lightgrey.svg)](#install)
 [![CI](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml/badge.svg)](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml)
@@ -12,7 +12,7 @@
 
 DNSNova resolves DNS queries directly from the root and authoritative name servers with DNSSEC validation, or forwards them to upstream resolvers you configure. It serves unencrypted DNS, DNS over TLS (DoT), DNS over QUIC (DoQ), and DNS over HTTPS (DoH), and is managed from your browser. It is a single static binary with no runtime dependencies, and query logging is off by default.
 
-**At home or in an office**: a private resolver with optional ad and tracker blocking, set up in minutes. **On the internet**: designed for public deployment, with rate limiting, DNS Cookies, a security self-check, alerts, and multi-node deployments with anycast. **Beyond what resolvers usually do**: private locality gives distant clients CDN answers for their own location without sending anything about them, and every capability is visible and configurable in one interface.
+**At home or in an office**: a private resolver with optional ad and tracker blocking, set up in minutes. **On the internet**: designed for public deployment, with rate limiting, DNS Cookies, a security self-check, alerts, and multi-node deployments with anycast. **Beyond what resolvers usually do**: private locality gives distant clients CDN answers for their own location without sending anything about them, and one interface shows every capability and configures all but the host-specific settings kept in the configuration file.
 
 ![The DNSNova web interface](./docs/images/overview.webp)
 
@@ -43,7 +43,7 @@ The setup wizard creates an administrator account and guides you through access,
 ### Resolution
 
 - **Unencrypted and encrypted DNS**: UDP and TCP on port 53, DoT, DoQ, and DoH (HTTP/2 and HTTP/3), with automatic Let's Encrypt certificates.
-- **Recursive resolution or forwarding**: resolve queries directly by contacting root and authoritative name servers, with DNSSEC validation and QNAME minimization; or forward them to upstream resolvers over DoH (HTTP/2 or HTTP/3), DoT, or DoQ. If fallback is enabled, DNSNova may forward a query to an upstream resolver when authoritative servers are unreachable; with fallback off or no upstream resolver configured, no third-party resolver receives any query.
+- **Recursive resolution or forwarding**: resolve queries directly by contacting root and authoritative name servers, with DNSSEC validation and QNAME minimization; or forward them to upstream resolvers over DoH (HTTP/2 or HTTP/3), DoT, or DoQ. If fallback is enabled, DNSNova may forward a query to an upstream resolver when authoritative servers are unreachable; with fallback off or no upstream resolver configured, queries go to other resolvers only for the forward zones you configure.
 - **Opt-in filtering**: the standard endpoints answer everything; a separate address, host name, or DoH path blocks ads, trackers, malware, and CNAME-cloaked trackers. The default list is [ShieldNova](https://github.com/harryheros/shieldnova) (free to use with DNSNova, commercially too); adblock-style, hosts, RPZ, and domain lists also work. A failed list update never replaces a working list; *Test a filtering rule* shows which list blocks a name, and one click adds it to the allowlist.
 - **Client groups**: clients grouped by network, each group with its own filtering policy and its own blocked or allowed domains (the finance office filtered, the lab never, social networks blocked for guests).
 - **Local records** such as `nas.home`; **forward zones**, such as an office's Active Directory or a router's device names, resolved only there; denied clients; and EDNS Client Subnet for a network you choose (never your clients' addresses).

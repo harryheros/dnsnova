@@ -117,6 +117,12 @@ func TestEvaluate(t *testing.T) {
 			in.configErr = "upstream.primary: required"
 			in.anycast = anycastWithdrawn
 		}, []string{"anycast_withdrawn=critical", "config_refused=warning", "config_reload=warning", "filter_update:https://lists.example/ads.txt=warning"}},
+		{"anycast degraded", func(in *alertInput) {
+			in.anycast, in.anycastDegraded = anycastAnnounced, []string{"doh", "doq"}
+		}, []string{"anycast_degraded=warning"}},
+		{"anycast withdrawn, not also degraded", func(in *alertInput) {
+			in.anycast, in.anycastDegraded = anycastWithdrawn, []string{"doh"}
+		}, []string{"anycast_withdrawn=critical"}},
 	}
 	for _, c := range cases {
 		in := base
@@ -130,6 +136,12 @@ func TestEvaluate(t *testing.T) {
 				t.Errorf("%s: %+v", c.name, g)
 			}
 		}
+	}
+	// which protocols, as people name them
+	deg := base
+	deg.anycast, deg.anycastDegraded = anycastAnnounced, []string{"doh", "doq"}
+	if d := evaluate(deg)[0].Details; len(d) != 1 || d[0] != "DoH, DoQ not answering" {
+		t.Fatalf("anycast degraded: %v", d)
 	}
 	// what the reason was is kept
 	in := base
@@ -200,6 +212,9 @@ func TestAlertsUpstreamsDown(t *testing.T) {
 	if !a.Enabled || len(a.Active) != 1 || !a.Active[0].Firing || !a.Destinations["webhook"].Set || len(a.Channels) != 1 {
 		t.Fatalf("%+v", a)
 	}
+	if a.Checked.IsZero() || time.Since(a.Checked) > time.Minute || a.Every != 30 {
+		t.Fatalf("last evaluation: %v every %d", a.Checked, a.Every)
+	}
 	res, err := s.TestAlerts(t.Context())
 	if err != nil || res["webhook"] != "ok" || !h.has(alert.Test, "test") {
 		t.Fatalf("test: %v %v", res, err)
@@ -211,7 +226,7 @@ func TestAlertsUpstreamsDown(t *testing.T) {
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
 	}
-	if a := s.Alerts(); a.Enabled || len(a.Active) != 0 || len(a.Channels) != 0 {
+	if a := s.Alerts(); a.Enabled || len(a.Active) != 0 || len(a.Channels) != 0 || !a.Checked.IsZero() {
 		t.Fatalf("off: %+v", a)
 	}
 	if _, err := s.TestAlerts(t.Context()); err == nil {
