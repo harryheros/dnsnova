@@ -55,6 +55,10 @@ type Settings struct {
 	// every upstream query: one fixed network, the same for all clients,
 	// so the cache holds one view. Changing it clears the cache.
 	ECS []byte
+	// ClientSubnets, instead, sends each client's own network (see
+	// subnet.go), and keeps answers by the network they are for. Nil:
+	// off. Changing it clears the cache.
+	ClientSubnets *SubnetPolicy
 	// Rebinding refuses public names that point into private networks;
 	// nil: off.
 	Rebinding *Rebinding
@@ -110,7 +114,7 @@ func New(s Settings, ups Exchanger, st *stats.Stats) *Resolver {
 // SetSettings applies new settings; cached answers are kept.
 func (r *Resolver) SetSettings(s Settings) {
 	old := r.set.Load()
-	if old != nil && (!bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec()) {
+	if old != nil && (!bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets)) {
 		r.netMu.Lock() // waits for lookups under the old network
 		r.set.Store(&s)
 		r.cache.clear() // answers for another network, or from other servers
@@ -131,6 +135,10 @@ func (r *Resolver) SetSettings(s Settings) {
 			r.sem.Store(nil)
 		}
 	}
+}
+
+func samePolicy(a, b *SubnetPolicy) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
 
 // SetFilter replaces the block rules of the filtered service (nil: none).
@@ -266,7 +274,16 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 
 	key := q.CacheKey()
 	now := r.now()
-	e := r.cache.get(key)
+	// each client's own network (EDNS Client Subnet): the answer for it
+	if s.ClientSubnets != nil {
+		cn, err := s.ClientSubnets.network(req, o.Client)
+		if err != nil {
+			return f.done(Result{Resp: m.ErrorResponse(req, q, m.RcodeFormErr), Q: q, Source: stats.SourceLocal, Status: "formerr"},
+				m.EDE(m.EDEOther, "malformed client subnet option")), true
+		}
+		f.cn = &cn
+	}
+	e, ekey := r.cache.lookup(key, f.cn, now)
 	if e != nil {
 		e.touch()
 	}
@@ -279,8 +296,9 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	ev := e.variant(view) // nil: none for this view yet (asked below)
 	if ev != nil && now.Before(e.expire) {
 		if s.Prefetch && e.ttl >= 10 && e.expire.Sub(now) < time.Duration(e.ttl)*time.Second/10 {
-			r.refreshAsync(key, q, e, now, view)
+			r.refreshAsync(ekey, q, e, now, view, f.cn)
 		}
+		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
 			return f.blocked(byGroup), true
 		}
@@ -297,7 +315,8 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	}
 	stale := ev != nil && !e.failure && s.ServeStale > 0 && now.Before(e.expire.Add(s.ServeStale))
 	if stale {
-		r.refreshAsync(key, q, e, now, view)
+		r.refreshAsync(ekey, q, e, now, view, f.cn)
+		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
 			return f.blocked(byGroup), true
 		}
@@ -313,7 +332,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	if !mayFetch {
 		return Result{}, false
 	}
-	fresh, err := r.sf.do(flightKey(key, s, view), func() (*entry, error) { return r.fetch(q, view) })
+	fresh, err := r.sf.do(flightKey(key, s, view, f.cn), func() (*entry, error) { return r.fetch(q, view, f.cn) })
 	if err != nil {
 		switch {
 		case errors.Is(err, errUpstreamBusy):
@@ -334,6 +353,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	if f.rebound(fresh) {
 		return f.rebinding(), true
 	}
+	f.scope = fresh.scope
 	res := Result{Resp: r.build(fresh, req, q, r.now(), false, s), Q: q, Source: stats.SourceUpstream, Status: "miss"}
 	if fresh.failure {
 		res.Status = "servfail"
@@ -359,8 +379,11 @@ func (f *finisher) report(e *entry, cc string) {
 
 // flightKey: lookups for clients of different views do not share one
 // flight, since each needs its own view's answer (the recursion shares
-// the questions sent).
-func flightKey(key string, s *Settings, view int) string {
+// the questions sent); nor do those for clients of different networks.
+func flightKey(key string, s *Settings, view int, cn *clientNet) string {
+	if cn != nil {
+		key += cn.flight()
+	}
 	if s.Locality == nil {
 		return key
 	}
@@ -369,13 +392,17 @@ func flightKey(key string, s *Settings, view int) string {
 
 // finisher prepares every response the same way, whatever produced it.
 type finisher struct {
-	r    *Resolver
-	req  []byte
-	q    *m.Query
-	o    Opts
-	s    *Settings
-	g    *Group // the client's group, or nil
-	filt bool   // the block lists apply
+	// cn: the client's network (Settings.ClientSubnets; nil: off); scope:
+	// how far the answer holds, for the response's client subnet option
+	cn    *clientNet
+	scope int
+	r     *Resolver
+	req   []byte
+	q     *m.Query
+	o     Opts
+	s     *Settings
+	g     *Group // the client's group, or nil
+	filt  bool   // the block lists apply
 }
 
 // nameBlocked reports whether name is blocked for this client, and whether
@@ -459,6 +486,7 @@ func (f finisher) done(res Result, ede []byte) Result {
 	}
 	if res.Resp != nil && f.q != nil && f.q.EDNS {
 		opts := append(slices.Clip(ede), res.CookieOpt...)
+		opts = append(opts, f.cn.answer(f.scope)...)
 		if f.q.NSID && f.s.ServerID != "" {
 			opts = append(opts, m.NSID(f.s.ServerID)...)
 		}
@@ -481,19 +509,20 @@ func (f finisher) done(res Result, ede []byte) Result {
 
 // refreshAsync fetches a fresh copy in the background, at most once per 5s
 // per entry; concurrent refreshes of a key share one upstream query.
-func (r *Resolver) refreshAsync(key string, q *m.Query, e *entry, now time.Time, view int) {
+func (r *Resolver) refreshAsync(key string, q *m.Query, e *entry, now time.Time, view int, cn *clientNet) {
 	next := e.nextRefresh.Load()
 	if now.UnixNano() < next || !e.nextRefresh.CompareAndSwap(next, now.Add(5*time.Second).UnixNano()) {
 		return
 	}
 	r.stats.Refreshes.Add(1)
 	s := r.set.Load()
-	go r.sf.do(flightKey(key, s, view), func() (*entry, error) { return r.fetch(q, view) })
+	go r.sf.do(flightKey(key, s, view, cn), func() (*entry, error) { return r.fetch(q, view, cn) })
 }
 
 // fetch asks the upstreams (or the recursion) for q, for a client in view
-// (private locality; 0 when off).
-func (r *Resolver) fetch(q *m.Query, view int) (*entry, error) {
+// (private locality; 0 when off) and of network cn (each client's own
+// network sent; nil when off).
+func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 	r.netMu.RLock()
 	defer r.netMu.RUnlock()
 	s := r.set.Load() // one snapshot for the whole lookup
@@ -516,6 +545,11 @@ func (r *Resolver) fetch(q *m.Query, view int) (*entry, error) {
 	defer cancel()
 	var e *entry
 	x, ecs := r.ups.Load().x, s.ECS
+	if s.ClientSubnets == nil {
+		cn = nil // turned off meanwhile
+	} else if cn != nil {
+		ecs = cn.option()
+	}
 	fwd := s.Forward.match(q.Name)
 	if fwd != nil {
 		x, ecs = fwd, nil // a private server: no client subnet
@@ -529,6 +563,10 @@ func (r *Resolver) fetch(q *m.Query, view int) (*entry, error) {
 	if err == nil && fwd != nil && len(resp) >= m.HeaderLen {
 		// Not validated here, and a router's AD bit says nothing: no AD.
 		binary.BigEndian.PutUint16(resp[2:], m.U16(resp, 2)&^m.FlagAD)
+	}
+	scope := 0
+	if err == nil && ecs != nil && cn != nil {
+		scope = scopeOf(resp, cn.p)
 	}
 	if err == nil {
 		e, err = analyze(resp, q)
@@ -553,6 +591,13 @@ func (r *Resolver) fetch(q *m.Query, view int) (*entry, error) {
 		e.addVariants(vars.Get(), q, view, s)
 	}
 	key := q.CacheKey()
+	if cn != nil && fwd == nil {
+		if e.failure && ecs != nil {
+			scope = cn.p.Bits() // nothing says how far a failure holds: this network's alone
+		}
+		e.scope = scope
+		key = r.cache.slotFor(key, cn, scope, e.expire)
+	}
 	if e.failure && s.ServeStale > 0 {
 		// An answer that can still be served stale is better than SERVFAIL.
 		if old := r.cache.get(key); old != nil && !old.failure && e.stored.Before(old.expire.Add(s.ServeStale)) {

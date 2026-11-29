@@ -304,8 +304,18 @@ func settingsFrom(c *config.Config, st *state) resolver.Settings {
 		UpstreamConcurrency: c.Limits.UpstreamConcurrency,
 		ZoneConcurrency:     c.Limits.ZoneConcurrency,
 		ECS:                 ecsOption(c),
+		ClientSubnets:       subnetPolicy(c),
 		Locality:            st.loc,
 	}
+}
+
+// subnetPolicy is how much of each client's address is sent, with
+// ecs.client_networks (nil: off).
+func subnetPolicy(c *config.Config) *resolver.SubnetPolicy {
+	if !c.ECS.ClientNetworks {
+		return nil
+	}
+	return &resolver.SubnetPolicy{Bits4: c.ECS.IPv4Prefix, Bits6: c.ECS.IPv6Prefix}
 }
 
 // groupsFrom builds clients.groups (already validated).

@@ -187,6 +187,9 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 			}
 		}
 		msg, err := r.query(ctx, t, d, sendName, sendType, sendName != qname)
+		if err == nil && t.depth == 1 && msg.scope > t.scope {
+			t.scope = msg.scope // the client's own chain: its answer holds no further
+		}
 		if err == nil && t.view < 0 && !t.pinned && !t.private && !t.fresh {
 			if lc := r.loc.Load(); lc != nil {
 				r.maybeProbe(lc, d, sendName, sendType, msg, sendName != qname)
@@ -211,7 +214,9 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				// learned through an exit, or below a zone whose answers
 				// vary: kept for this view only
 				r.vdelegs.set(vkey(child.zone, v), child, r.now().Add(time.Duration(min(max(ttl, 5), 86400))*time.Second))
-			} else {
+			} else if !t.private || msg.scope == 0 {
+				// (a referral made for one client's network is that
+				// lookup's alone)
 				r.storeDeleg(child, ttl)
 			}
 			r.storeReferralDS(msg, child.zone, d.zone)
@@ -389,6 +394,11 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 	if ex != nil {
 		in = ex.infra
 		ctx = withExit(ctx, ex)
+	}
+	if t.depth > 1 && ctx.Value(subnetKey{}) != nil {
+		// a client's network goes only with its own chain: the lookups
+		// made on the way (name server addresses) are every client's
+		ctx = context.WithValue(ctx, subnetKey{}, onTheWay{})
 	}
 	addrs := ex.usableAddrs(r.serverAddrs(ctx, t, d, cfg, false))
 	now := r.now()
@@ -983,9 +993,11 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 	edns := in.useEDNS(a, now)
 	ap := netip.AddrPortFrom(a, r.port)
 	// The client subnet goes with questions for a name's records, not
-	// with those that only find the way there (NS, DS, DNSKEY, SOA).
+	// with those that only find the way there (NS, DS, DNSKEY, SOA), nor
+	// to the servers of the root and the top-level domains, which answer
+	// the same for every network.
 	var ecs []byte
-	if edns && qtype != m.TypeNS && qtype != typeDS && qtype != typeDNSKEY && qtype != m.TypeSOA {
+	if edns && qtype != m.TypeNS && qtype != typeDS && qtype != typeDNSKEY && qtype != m.TypeSOA && labelCount(d.zone) > 1 {
 		ecs = cfg.ECS
 		if v, ok := ctx.Value(subnetKey{}).([]byte); ok { // ExchangeSubnet
 			ecs = v
@@ -1239,12 +1251,31 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 				continue
 			}
 		}
-		if ecs != nil && ex != nil && ex.hint != nil {
-			ex.noteHint(msg.subnet)
+		if ecs != nil {
+			msg.scope = scopeFor(ecs, msg.subnet)
+			if ex != nil && ex.hint != nil {
+				ex.noteHint(msg.subnet)
+			}
 		}
 		return msg, nil
 	}
 	return nil, ErrUnreachable
+}
+
+// scopeFor returns how far an answer to a question sent with client subnet
+// option sent holds (RFC 7871 7.3.1): the reply's scope, at most the
+// length asked; 0, for everyone, when the reply has no option. A reply
+// whose option is for another network is taken as for the network asked,
+// the narrowest it can be.
+func scopeFor(sent, got []byte) int {
+	src := int(sent[6]) // sent: code, length, family, source length, scope, address
+	if got == nil {
+		return 0
+	}
+	if len(got) != len(sent)-4 || got[0] != sent[4] || got[1] != sent[5] || got[2] != sent[6] || string(got[4:]) != string(sent[8:]) {
+		return src
+	}
+	return min(int(got[3]), src)
 }
 
 // tcpChance is the least time TCP is given when a doubtful UDP answer is

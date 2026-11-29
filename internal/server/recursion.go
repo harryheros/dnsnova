@@ -84,6 +84,7 @@ func recConfig(c *config.Config) recursor.Config {
 		TrustAnchors:      r.TrustAnchors,
 		CacheSize:         c.Cache.Size,
 		ECS:               ecsOption(c),
+		ClientSubnets:     c.ECS.ClientNetworks,
 		NTAs:              ntaNames(r.NegativeTrustAnchors),
 		Cookies:           r.Cookies,
 		Locality:          localityConfig(c),

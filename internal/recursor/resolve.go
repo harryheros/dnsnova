@@ -284,7 +284,9 @@ func (r *Recursor) addSet(ctx context.Context, t *task, ans *answer, cs *cachedS
 		if v.sec == secBogus {
 			exp = r.now().Add(bogusTTL * time.Second)
 		}
-		if ttl > 0 && r.keepShared(cs.zone) {
+		// (not one network's answer: what a lookup may not keep, checked
+		// or not)
+		if ttl > 0 && t.shared() && r.keepShared(cs.zone) {
 			r.sets.set(tkey(cs.set.name, cs.set.typ), v, exp)
 		}
 		cs = v
@@ -312,7 +314,7 @@ func (r *Recursor) addNeg(ctx context.Context, t *task, ans *answer, ne *negEntr
 		if ne.rcode == m.RcodeNXDomain {
 			k = tkey(name, 0)
 		}
-		if (ne.soa != nil || qtype == typeDS) && exp.After(r.now()) && r.keepShared(ne.zone) {
+		if (ne.soa != nil || qtype == typeDS) && exp.After(r.now()) && t.shared() && r.keepShared(ne.zone) {
 			r.negs.set(k, v, exp)
 		}
 		ne = v

@@ -312,6 +312,7 @@ func (a *Admin) status(w http.ResponseWriter, r *http.Request, c *call) {
 			"query_export":          a.b.Dnstap().On,                               // sent to a log collector (dnstap)
 			"client_ip_upstream":    false,                                         // clients' addresses are never sent on
 			"client_subnet":         ecsShown(cfg),                                 // the one fixed ecs.address sent instead, or ""
+			"client_networks":       clientNetworks(cfg),                           // each client's own network sent: bits of IPv4, IPv6; [] when off
 			"locality":              cfg.Locality.Enabled && cfg.Recursion.Enabled, // private locality: answers for where clients are, nothing about them sent
 			"locality_subnets":      localitySubnets(cfg),                          // its hint exits' fixed networks, sent instead of a client's
 			"telemetry":             false,
@@ -360,6 +361,7 @@ func (a *Admin) features(c *config.Config) map[string]any {
 		"persist":          c.PersistCache(),
 		"serve_stale":      c.Cache.ServeStale > 0,
 		"ecs":              ecsShown(c),
+		"ecs_clients":      c.ECS.ClientNetworks,
 		"locality":         c.Locality.Enabled && c.Recursion.Enabled,
 		"locality_exits":   len(c.Locality.Exits),
 		"cluster":          c.Cluster.Role,
@@ -1062,6 +1064,15 @@ func localitySubnets(c *config.Config) []string {
 		return []string{}
 	}
 	return c.LocalityHints()
+}
+
+// clientNetworks: how many bits of each client's address are sent, with
+// ecs.client_networks ([] when off).
+func clientNetworks(c *config.Config) []int {
+	if !c.ECS.ClientNetworks {
+		return []int{}
+	}
+	return []int{c.ECS.IPv4Prefix, c.ECS.IPv6Prefix}
 }
 
 func ecsShown(c *config.Config) string {

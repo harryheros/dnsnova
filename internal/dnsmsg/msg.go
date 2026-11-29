@@ -831,23 +831,31 @@ func RcodeString(rc int) string {
 
 // QueryClientSubnet returns the network in the EDNS Client Subnet option
 // (RFC 7871) of query msg, and whether there is one. An option that is not
-// well formed is an error. ParseQuery does not read this option: answers
-// are never tailored to a client's own network, except where a tool asks
-// for it on purpose (the server's ecs.client_path).
+// well formed is an error. ParseQuery does not read this option: it is
+// read only where answers may be tailored to a client's network (the
+// server's ecs.client_networks and ecs.client_path).
 func QueryClientSubnet(msg []byte) (netip.Prefix, bool, error) {
+	p, _, ok, err := ClientSubnetScope(msg)
+	return p, ok, err
+}
+
+// ClientSubnetScope is QueryClientSubnet for a response too: it also
+// returns the option's scope prefix length, how far the answer holds.
+func ClientSubnetScope(msg []byte) (netip.Prefix, int, bool, error) {
 	if len(msg) < HeaderLen {
-		return netip.Prefix{}, false, ErrMalformed
+		return netip.Prefix{}, 0, false, ErrMalformed
 	}
 	_, off, err := ReadQName(msg, HeaderLen)
 	if err != nil || off+4 > len(msg) {
-		return netip.Prefix{}, false, ErrMalformed
+		return netip.Prefix{}, 0, false, ErrMalformed
 	}
 	off += 4
 	an, ns, ar := U16(msg, 6), U16(msg, 8), U16(msg, 10)
 	if off, err = WalkRRs(msg, off, int(an)+int(ns), nil); err != nil {
-		return netip.Prefix{}, false, ErrMalformed
+		return netip.Prefix{}, 0, false, ErrMalformed
 	}
 	var p netip.Prefix
+	scope := 0
 	found, bad := false, false
 	_, err = WalkRRs(msg, off, int(ar), func(rr RR) error {
 		if rr.Type != TypeOPT {
@@ -863,6 +871,7 @@ func QueryClientSubnet(msg []byte) (netip.Prefix, bool, error) {
 			}
 			found = true
 			family, bits, addr := U16(data, 0), int(data[2]), data[4:]
+			scope = int(data[3])
 			var size int
 			switch family {
 			case 1:
@@ -887,7 +896,7 @@ func QueryClientSubnet(msg []byte) (netip.Prefix, bool, error) {
 		})
 	})
 	if err != nil || bad {
-		return netip.Prefix{}, false, ErrMalformed
+		return netip.Prefix{}, 0, false, ErrMalformed
 	}
-	return p, found, nil
+	return p, scope, found, nil
 }

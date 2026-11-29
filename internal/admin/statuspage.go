@@ -44,6 +44,10 @@ type PublicInfo struct {
 	// ClientSubnet: one fixed network is sent to name servers as EDNS Client
 	// Subnet (ecs.address), the same for every client, never theirs.
 	ClientSubnet bool `json:"client_subnet,omitempty"`
+	// ClientNetworks: each visitor's own network is sent instead
+	// (ecs.client_networks), this many bits of an IPv4 and an IPv6
+	// address; absent when off.
+	ClientNetworks []int `json:"client_networks,omitempty"`
 	// LocalityHints: private locality has hint exits, whose fixed networks
 	// (one for each place, set in the configuration) are sent as EDNS
 	// Client Subnet for names whose answers vary: every one of them for

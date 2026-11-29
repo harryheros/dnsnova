@@ -1570,7 +1570,7 @@ function capabilitiesCard(st, open) {
     ["Resolution & routing", [
       ["network", "Recursive resolution", f.recursion ? "ok" : "idle", f.recursion ? (f.fallback && f.upstreams ? "On \u00b7 upstream fallback" : "On") : "Off \u00b7 forwarding", "#/settings/dns?focus=recursion.enabled"],
       ["shieldcheck", "DNSSEC validation", f.dnssec ? "ok" : f.recursion ? "warn" : "idle", f.dnssec ? "Validating" : f.recursion ? "Off" : "Upstream resolvers", "#/dnssec"],
-      ["pin", "Answer location", f.locality || f.ecs ? "ok" : "idle", f.locality ? "Private locality \u00b7 " + plural(f.locality_exits, "exit") : f.ecs ? "ECS \u00b7 " + f.ecs : "This server", "#/locality"],
+      ["pin", "Answer location", f.locality || f.ecs || f.ecs_clients ? "ok" : "idle", f.locality ? "Private locality \u00b7 " + plural(f.locality_exits, "exit") : f.ecs_clients ? "ECS \u00b7 each client\u2019s network" : f.ecs ? "ECS \u00b7 " + f.ecs : "This server", "#/locality"],
       ["layers", "Cache", cache.length ? "ok" : "idle", cache.length ? cache.join(" \u00b7 ") : "Standard", "#/settings/dns?focus=cache.prefetch"],
       ["home", "Local zones", f.local_records + f.local_forward ? "ok" : "idle", f.local_records + f.local_forward ? [f.local_records && plural(f.local_records, "record"), f.local_forward && plural(f.local_forward, "forward zone")].filter(Boolean).join(" \u00b7 ") : "None", "#/settings/dns?focus=local.records"],
     ]],
@@ -2050,16 +2050,16 @@ function localityOff(f) {
       : [h("p", { style: { margin: 0 } }, "Set up one or more exits and list them under [locality] in the host configuration file: a tunnel exit is a lightweight relay near your clients; a hint exit needs no host, only a network that represents their location. Then enable it under DNS & upstreams \u203a Answer location.", f.recursion ? "" : " Also requires recursive resolution."),
         h("div", { class: "row" }, h("a", { class: "btn primary", href: docs, target: "_blank", rel: "noopener noreferrer" }, "Exit deployment guide"), h("a", { class: "btn", href: "#/settings/admin?focus=file" }, "Edit the configuration file"))];
   const rows = [
-    ["Responses fit", "this server\u2019s location", "one configured network", "each client\u2019s location"],
-    ["Sent about clients", "nothing", "one fixed subnet for all", "nothing (hint exits: one fixed subnet per location)"],
-    ["Distant clients", "served from near this server", "served from near that network", "served from near them"],
-    ["Requires", "nothing", "a client subnet", "exits and recursive resolution"],
+    ["Responses fit", "this server\u2019s location", "each client\u2019s network (or one configured network)", "each client\u2019s location"],
+    ["Sent about clients", "nothing", "each client\u2019s network (or one fixed network)", "nothing (hint exits: one fixed network per location)"],
+    ["Distant clients", "served from near this server", "served from near them (or near that network)", "served from near them"],
+    ["Requires", "nothing", "nothing (without recursion: upstream resolvers that support it)", "exits and recursive resolution"],
   ];
   return [
     h("section", { class: "card" }, h("h2", null, "Private locality is off"),
       h("p", { style: { margin: 0 } }, "CDNs serve each client from the copy nearest to where the query comes from. Resolved from here, distant clients are directed to copies near this server, not near them: slower video, downloads, and pages."),
-      h("p", { style: { margin: 0 } }, "Private locality also resolves location-dependent names as seen from the clients\u2019 locations, through exits, and gives each client the response for its own location. Nothing about clients is sent: not their addresses, not their networks. The root, top-level domains, and DNSSEC keys are always queried from here."),
-      f.ecs ? h("p", { class: "notice small", style: { margin: 0 } }, "EDNS Client Subnet is in use (", h("span", { class: "mono" }, f.ecs), "). The two are mutually exclusive; choose under ", h("a", { href: "#/settings/dns?focus=locality.enabled" }, "DNS & upstreams \u203a Answer location"), ".") : null,
+      h("p", { style: { margin: 0 } }, "Private locality also resolves location-dependent names as seen from the clients\u2019 locations, through exits, and gives each client the response for its own location. Unlike EDNS Client Subnet with each client\u2019s own network, nothing about clients is sent: not their addresses, not their networks. The root, top-level domains, and DNSSEC keys are always queried from here."),
+      f.ecs || f.ecs_clients ? h("p", { class: "notice small", style: { margin: 0 } }, "EDNS Client Subnet is in use (", f.ecs_clients ? "each client\u2019s own network" : h("span", { class: "mono" }, f.ecs), "). The two are mutually exclusive; choose under ", h("a", { href: "#/settings/dns?focus=locality.enabled" }, "DNS & upstreams \u203a Answer location"), ".") : null,
       ...next),
     h("section", { class: "card" }, h("h2", null, "Answer location modes"),
       h("div", { class: "tablewrap" }, h("table", { class: "stack" },
@@ -2618,13 +2618,19 @@ function guidePage(main) {
 const upShown = (v) => !v["recursion.enabled"] || v["recursion.fallback"];
 
 // whereMode: whose place answers are made for. "off": this server's;
-// "network": one network for every client (ecs.address); "private": each
-// client's own (private locality). "@where" keeps "network" chosen while
-// its address is still empty.
+// "ecs": a network sent with each query (EDNS Client Subnet); "private":
+// each client's own, nothing about clients sent (private locality).
+// ecsMode: with "ecs", which network: "own" (each client's,
+// ecs.client_networks) or "fixed" (one for all, ecs.address). "@where" and
+// "@ecs" keep a choice while its address is still empty.
 function whereMode(v) {
   if (v["locality.enabled"]) return "private";
-  if (v["ecs.address"] || v["@where"] === "network") return "network";
+  if (v["ecs.client_networks"] || v["ecs.address"] || v["@where"] === "ecs") return "ecs";
   return "off";
+}
+function ecsMode(v) {
+  if (v["ecs.client_networks"]) return "own";
+  return v["ecs.address"] || v["@ecs"] === "fixed" ? "fixed" : "own";
 }
 
 const SETTINGS = {
@@ -2641,7 +2647,10 @@ const SETTINGS = {
         { key: "recursion.negative_trust_anchors", adv: true, label: "Negative trust anchors", type: "list", help: "Domains with broken DNSSEC, resolved without validation (RFC 7646). Remove each entry once the domain is fixed. The DNSSEC page lists validation failures.", show: (v) => v["recursion.enabled"] && v["recursion.dnssec"] },
         { key: "recursion.allow_networks", label: "Private networks to query", type: "list", help: "Networks with your own authoritative name servers, such as 10.0.0.0/8. Otherwise queries are never sent to private addresses.", show: (v) => v["recursion.enabled"] },
         { key: "locality.enabled", label: "Answer location", changeLabel: "Private locality", type: "where", help: "CDNs return the copy of a site nearest to where a query comes from. Choose whose location responses are made for." },
-        { key: "ecs.address", label: "Client subnet for DNS answers", type: "text", placeholder: "a public network or address", help: "A public address or network where your clients are. Authoritative name servers answer as they would for it (EDNS Client Subnet); client IP addresses are never sent. An address stands for its /24 (IPv6: /56). Upstream resolvers must support ECS. Changing it clears the cache.", show: (v) => whereMode(v) === "network" },
+        { key: "ecs.client_networks", label: "Network sent", changeLabel: "EDNS Client Subnet: each client\u2019s own network", type: "ecsmode", help: "Without recursion, upstream resolvers must support EDNS Client Subnet. Changing it clears the cache.", show: (v) => whereMode(v) === "ecs" },
+        { key: "ecs.address", label: "Network for all clients", type: "text", placeholder: "a public network or address", help: "A public address or network where your clients are. Authoritative name servers answer as they would for it; clients\u2019 addresses and networks are never sent. An address stands for its /24 (IPv6: /56).", show: (v) => whereMode(v) === "ecs" && ecsMode(v) === "fixed" },
+        { key: "ecs.ipv4_prefix", adv: true, label: "IPv4 prefix length", type: "number", help: "How much of a client\u2019s IPv4 address is sent: 24 bits by default, as RFC 7871 recommends; 8 to 24. Shorter sends less, and responses fit clients less closely.", show: (v) => whereMode(v) === "ecs" && ecsMode(v) === "own" },
+        { key: "ecs.ipv6_prefix", adv: true, label: "IPv6 prefix length", type: "number", help: "How much of a client\u2019s IPv6 address is sent: 56 bits by default, as RFC 7871 recommends; 16 to 56.", show: (v) => whereMode(v) === "ecs" && ecsMode(v) === "own" },
         { key: "ecs.client_path", adv: true, label: "ECS measurement endpoint", type: "text", placeholder: "off", help: "For measurement tools only: a secret DoH path, such as /ecs- followed by 24 random letters and digits, that sends each query\u2019s own client subnet to authoritative name servers. Its responses bypass the cache. Anyone who knows the path can query on behalf of any network. Empty: off.", show: (v) => v["recursion.enabled"] },
         { key: "recursion.root_hints", adv: true, label: "Custom root servers", type: "list", help: "Only for an isolated network with its own root zone: root server IP addresses, one per line, replacing the internet root servers. Leave empty otherwise.", show: (v) => v["recursion.enabled"] },
         { key: "recursion.trust_anchors", adv: true, label: "Custom root trust anchors", type: "list", help: "Only with custom root servers: their keys as DS records (\u201ctag algorithm digest-type digest\u201d), replacing the built-in root trust anchors. Leave empty otherwise.", show: (v) => v["recursion.enabled"] && v["recursion.dnssec"] },
@@ -3170,13 +3179,17 @@ function fieldRow(f, form, onchange) {
       const pick = (m) => {
         form.val["@where"] = m;
         form.val["locality.enabled"] = m === "private";
-        form.val["ecs.address"] = m === "network" ? form.val["ecs.address"] || form.cur["ecs.address"] || "" : "";
+        // EDNS Client Subnet: each client's own network, unless one for
+        // all was chosen (now, or before)
+        const fixed = m === "ecs" && (form.val["@ecs"] === "fixed" || (!form.cur["ecs.client_networks"] && !!form.cur["ecs.address"]));
+        form.val["ecs.client_networks"] = m === "ecs" && !fixed;
+        form.val["ecs.address"] = fixed ? form.val["ecs.address"] || form.cur["ecs.address"] || "" : "";
+        if (fixed) form.val["@ecs"] = "fixed";
         onchange();
-        if (m === "network") setTimeout(() => document.getElementById("f-ecs-address")?.focus(), 0);
       };
       ctl = h("div", { class: "wopts", role: "radiogroup", id, "aria-label": f.label },
         choice("off", "This server\u2019s location", "Default. Nothing about clients is sent. Best when clients are near this server."),
-        choice("network", "One subnet for all clients (EDNS Client Subnet)", "Authoritative name servers answer as for a network you choose, such as where most clients are. Client IP addresses are never sent."),
+        choice("ecs", "Each client\u2019s network (EDNS Client Subnet)", "Authoritative name servers answer for a network sent with each query, the standard way (RFC 7871): each client\u2019s own, or one you choose."),
         choice("private", "Each client\u2019s location (private locality)", "Location-dependent names are also resolved as seen from the clients\u2019 locations, through exits, and each client gets the response for its own location. No client\u2019s address or network is sent.", privNote));
       sync = () => {
         const mode = whereMode(form.val);
@@ -3188,6 +3201,37 @@ function fieldRow(f, form, onchange) {
         if (!exits.length) fill(privNote, "Requires exits, configured in the host configuration file: relays near your clients, or networks that represent their locations (", howto, ").", noRec ? " Also requires recursive resolution." : "");
         else if (noRec) fill(privNote, `${exits.length} exit${exits.length === 1 ? "" : "s"} configured (${names}). Requires recursive resolution.`);
         else fill(privNote, `${exits.length} exit${exits.length === 1 ? "" : "s"}: ${names}. `, h("a", { href: "#/locality" }, mode === "private" ? "View exit status" : "About private locality"), ".");
+      };
+      reset = sync;
+      break;
+    }
+    case "ecsmode": {
+      // with EDNS Client Subnet: each client's own network
+      // (ecs.client_networks), or one for all (ecs.address)
+      const radios = {};
+      const ownDesc = h("span", { class: "small muted" });
+      const choice = (m, title, desc) => {
+        const r = h("input", { type: "radio", name: id, value: m });
+        r.addEventListener("change", () => pick(m));
+        radios[m] = r;
+        return h("label", { class: "wopt" }, r, h("span", { class: "ctext" }, h("strong", null, title), desc));
+      };
+      const pick = (m) => {
+        form.val["@ecs"] = m;
+        form.val["ecs.client_networks"] = m === "own";
+        form.val["ecs.address"] = m === "fixed" ? form.val["ecs.address"] || form.cur["ecs.address"] || "" : "";
+        onchange();
+        if (m === "fixed") setTimeout(() => document.getElementById("f-ecs-address")?.focus(), 0);
+      };
+      ctl = h("div", { class: "wopts", role: "radiogroup", id, "aria-label": f.label },
+        choice("own", "Each client\u2019s own network", ownDesc),
+        choice("fixed", "One network for all clients", h("span", { class: "small muted" }, "A network you choose, such as where most clients are. Clients\u2019 addresses and networks are never sent.")));
+      sync = () => {
+        const mode = ecsMode(form.val);
+        for (const [m, r] of Object.entries(radios)) r.checked = m === mode;
+        const b4 = form.val["ecs.ipv4_prefix"] || 24, b6 = form.val["ecs.ipv6_prefix"] || 56;
+        const to = form.val["recursion.enabled"] ? "authoritative name servers" : "upstream resolvers";
+        fill(ownDesc, `Each client gets the response for its own network. Its network (IPv4 /${b4}, IPv6 /${b6}), never its full address, is sent to ${to}, which see it. Clients on private networks, and queries that ask for none, send none.`);
       };
       reset = sync;
       break;
@@ -3213,8 +3257,8 @@ function fieldRow(f, form, onchange) {
     }
   }
   const inline = f.type === "bool" || f.type === "listen";
-  const wide = f.type === "groups" || f.type === "where";
-  const labelEl = ["bool", "listen", "where", "info"].includes(f.type) ? h("span", { class: "label", id: id + "-l" }, f.label) : h("label", { for: id }, f.label);
+  const wide = f.type === "groups" || f.type === "where" || f.type === "ecsmode";
+  const labelEl = ["bool", "listen", "where", "ecsmode", "info"].includes(f.type) ? h("span", { class: "label", id: id + "-l" }, f.label) : h("label", { for: id }, f.label);
   // a switch keeps its column narrow: its problem goes under the help
   // (listeners: under the addresses)
   const el = h("div", { class: "field" + (inline ? " inline" : "") + (wide ? " wide" : "") + (below ? " below" : ""), "data-key": f.key },

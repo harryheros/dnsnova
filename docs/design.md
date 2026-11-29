@@ -190,7 +190,8 @@ color. No glow on icons. Icons never replace a label.
   What most people need is in view; rarely changed settings fold under
   *Advanced*, whose line names them with their values, so nothing is
   hidden behind it. A choice among ways is a list of explained options
-  (*Answer location*: this server, one client subnet, or each client).
+  (*Answer location*: this server, EDNS Client Subnet, or private
+  locality).
   What only the host configuration file can change is shown read-only,
   with where to change it. Labels use industry terms (Recursive
   resolution, QNAME minimization, Serve stale); help text says what they

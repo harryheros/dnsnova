@@ -1004,7 +1004,7 @@ func TestStatusFeatures(t *testing.T) {
 		return e.do(e.c, "GET", "/api/v1/status", nil).body["features"].(map[string]any)
 	}
 	f := features()
-	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs locality locality_exits cluster anycast anycast_degraded local_forward local_records")
+	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs ecs_clients locality locality_exits cluster anycast anycast_degraded local_forward local_records")
 	if len(f) != len(want) {
 		t.Fatalf("features: %v", f)
 	}

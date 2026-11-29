@@ -301,15 +301,18 @@ func TestUIFeaturesNotFolded(t *testing.T) {
 	}
 }
 
-// Answers are made for this server's place, one network (ecs.address) or
-// each client's (private locality); "network" stays chosen while its
-// address is still empty.
+// Answers are made for this server's place, a network sent with each
+// query (EDNS Client Subnet: each client's own, or one for all) or each
+// client's place (private locality); "ecs" and "fixed" stay chosen while
+// the network is still empty.
 func TestUIWhereMode(t *testing.T) {
-	got := runJS(t, []string{"whereMode"}, `
-const v = (l, e, w) => ({ "locality.enabled": l, "ecs.address": e, "@where": w });
-console.log([v(false, ""), v(false, "198.18.0.0/24"), v(true, ""), v(false, "", "network"), v(false, "", "off"), v(true, "", "network")].map(whereMode).join(" "));
+	got := runJS(t, []string{"whereMode", "ecsMode"}, `
+const v = (l, c, e, w, x) => ({ "locality.enabled": l, "ecs.client_networks": c, "ecs.address": e, "@where": w, "@ecs": x });
+const cases = [v(false, false, ""), v(false, true, ""), v(false, false, "198.18.0.0/24"), v(true, false, ""), v(false, false, "", "ecs"),
+  v(false, false, "", "off"), v(true, false, "", "ecs"), v(false, false, "", "ecs", "fixed")];
+console.log(cases.map((c) => whereMode(c) + (whereMode(c) === "ecs" ? "/" + ecsMode(c) : "")).join(" "));
 `)
-	if want := "off network private network off private"; got != want {
+	if want := "off ecs/own ecs/fixed private ecs/own off private ecs/fixed"; got != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }

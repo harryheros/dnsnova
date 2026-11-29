@@ -20,8 +20,12 @@ import (
 // arrived, so a damaged or foreign file cannot put anything in the cache
 // that an upstream could not have.
 //
-//	magic "DNCACHE1" | saved (unix ns, int64) | len(ECS) u16 | ECS
+//	magic "DNCACHE1" | saved (unix ns, int64) | len(net) u16 | net
 //	repeat: 1 | len(key) u16 | key | len(msg) u16 | msg | len(ede) u16 | ede | stored (unix ns)
+//
+// net says whose network the answers were asked for: the ECS option of
+// ecs.address, or "clients/24/56" when each client's own was sent (whose
+// answers for one network, or for clients without one, are not saved).
 //
 // The cache lifetime is not saved: it is worked out again from the
 // response with the limits in force (cache.min_ttl, max_ttl, ...).
@@ -46,8 +50,9 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 		sh.mu.RLock()
 		for k, e := range sh.m {
 			// answers that depend on where they are asked from (private
-			// locality) are not kept: short-lived, and one per view
-			if !e.failure && e.cacheable && e.views == nil && now.Before(e.expire.Add(s.ServeStale)) {
+			// locality) are not kept: short-lived, and one per view; nor
+			// those for one client network
+			if !e.failure && e.cacheable && e.views == nil && !subnetSlot(k) && now.Before(e.expire.Add(s.ServeStale)) {
 				list = append(list, struct {
 					key string
 					e   *entry
@@ -61,7 +66,7 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 	var b []byte
 	b = append(b, persistMagic...)
 	b = binary.BigEndian.AppendUint64(b, uint64(now.UnixNano()))
-	b = appendField(b, s.ECS)
+	b = appendField(b, s.netID())
 	bw.Write(b)
 	for _, it := range list {
 		b = append(b[:0], 1)
@@ -81,6 +86,14 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 		return 0, err
 	}
 	return len(list), nil
+}
+
+// netID says whose network answers are asked for (see the file format).
+func (s *Settings) netID() []byte {
+	if p := s.ClientSubnets; p != nil {
+		return fmt.Appendf(nil, "clients/%d/%d", p.Bits4, p.Bits6)
+	}
+	return s.ECS
 }
 
 func appendField(b, f []byte) []byte {
@@ -111,7 +124,7 @@ func (r *Resolver) LoadCache(rd io.Reader) (int, error) {
 	if p.err != nil {
 		return 0, ErrCacheFile
 	}
-	if !bytes.Equal(ecs, s.ECS) {
+	if !bytes.Equal(ecs, s.netID()) {
 		return 0, nil // answers for another network
 	}
 	now := r.now()

@@ -52,6 +52,13 @@ type entry struct {
 	// used: a client was answered from it since eviction last looked at
 	// it (see cache.set)
 	used atomic.Bool
+
+	// scope: how far the answer holds, for the response's client subnet
+	// option (Settings.ClientSubnets; 0: for everyone)
+	scope int
+	// scopes: not an answer but a name's index of the scopes it has
+	// answers for, bit b-1 for /b: IPv4, IPv6 (see subnet.go)
+	scopes *[2]uint64
 }
 
 // variant returns the answer for a client in view: e itself when it is
@@ -395,6 +402,9 @@ func (c *cache) counts() (positive, negative int) {
 		s := &c.shards[i]
 		s.mu.RLock()
 		for _, e := range s.m {
+			if e.scopes != nil {
+				continue // an index, not an answer
+			}
 			if e.negative {
 				negative++
 			} else {

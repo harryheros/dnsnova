@@ -18,13 +18,20 @@ is your responsibility.
 - It sends no telemetry, usage statistics or crash reports.
 - It never sends client addresses to upstreams or, with recursion, to name
   servers: they see only your server's address. EDNS Client Subnet is off
-  by default. With `ecs.address`, the one network you choose is sent, never
-  a client's. On `ecs.client_path`, a secret DoH path for measurement
-  tools, the subnet each query carries itself is passed on (cut to /24 or
-  /56), never the client's address; those answers are never cached or
-  shared.
+  by default. With `ecs.client_networks`, each client's network is sent
+  instead (its address cut to /24, IPv6 /56 by default; never the whole
+  address): to the upstreams, or with recursion to the name servers asked
+  for the client's own names, never to those of the root or top-level
+  domains. They then see it, and the public status page says so. Clients
+  on private networks, and queries whose own option says /0, send none.
+  With `ecs.address`, the one network you choose is sent, never a
+  client's. On `ecs.client_path`, a secret DoH path for measurement tools,
+  the subnet each query carries itself is passed on (cut to /24 or /56),
+  never the client's address; those answers are never cached or shared.
+  See [docs/client-subnet.md](./docs/client-subnet.md).
 - It does not forward the EDNS options clients send, such as cookies or
-  padding. It pads its own queries to encrypted upstreams (DoT, DoH, DoQ)
+  padding (with `ecs.client_networks`, a query's own client subnet is
+  used, cut to the same length). It pads its own queries to encrypted upstreams (DoT, DoH, DoQ)
   to a multiple of 128 bytes (RFC 8467), so their length does not tell the
   length of the name.
 - It does not answer queries that do not ask for recursion (RD clear): such

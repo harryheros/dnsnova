@@ -216,6 +216,7 @@ async function boot() {
         : info.archive_full_ip ? "Full, with archived queries" : "Masked, with archived queries", info.query_log_days ? "warn" : "ok"],
     [info.recursion ? "Source IP address sent to name servers" : "Source IP address sent to upstream resolvers", "Never", "ok"],
     ...(info.client_subnet ? [["EDNS Client Subnet", "One fixed network for all clients", "ok"]] : []),
+    ...(info.client_networks ? [["EDNS Client Subnet", `Your /${info.client_networks[0]} network`, "warn"]] : []),
     ...(info.locality ? [["Client location", "Used only on this server, to select your response", "ok"]] : []),
     ...(info.locality_hints ? [["EDNS Client Subnet", "A fixed network for each client location, never your own", "ok"]] : []),
     ["Ads, tracking, telemetry", "None", "ok"],
@@ -224,10 +225,11 @@ async function boot() {
     h("dl", { class: "kvs" }, privRows.map(([k, v, c]) => h("div", null, h("dt", null, k), h("dd", { class: c }, v)))),
     h("footer", { class: "dfoot" }, h("span", null, `Query counts and popular domains (queried by ${info.mode === "private" ? "2+ devices" : "5+ networks"}) are held in memory only.`), h("span")));
   const about = dcard("s6", "About this server", "code",
-    h("p", { class: "small", style: { margin: 0 } }, info.recursion
+    h("p", { class: "small", style: { margin: 0 } }, (info.recursion
       ? "Runs DNSNova, an open-source DNS resolver. It answers from its cache or resolves directly from authoritative name servers, which see this server\u2019s address, not yours." +
         (info.locality ? " Location-dependent names are also resolved as seen from clients\u2019 locations, so you get the response for your own location." : "")
-      : "Runs DNSNova, an open-source DNS resolver. It answers from its cache or forwards to its upstream resolvers, which see this server\u2019s address, not yours."),
+      : "Runs DNSNova, an open-source DNS resolver. It answers from its cache or forwards to its upstream resolvers, which see this server\u2019s address, not yours.") +
+      (info.client_networks ? ` They also see your network (IPv4 /${info.client_networks[0]}, IPv6 /${info.client_networks[1]}), so they can answer for where you are.` : "")),
     h("p", { class: "small", style: { margin: 0 } }, "Live capture, archived query records, and dnstap export are configured separately; the table shows which are on."),
     h("p", { class: "small muted", style: { margin: 0 } }, "This page loads nothing from other sites. The check above sends one DNS query for a random name; only that name and the protocol are kept, for five minutes."),
     h("footer", { class: "dfoot" }, h("span", null, "DNSNova · AGPL-3.0"), h("a", { href: "https://github.com/harryheros/dnsnova", rel: "noopener noreferrer" }, "Source code")));

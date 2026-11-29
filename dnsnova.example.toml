@@ -192,10 +192,21 @@ groups = [
 ]
 
 [ecs]
-# EDNS Client Subnet: send this network (an address stands for its /24 or
-# /56) with every query, so name servers answer as they would for it.
-# Clients' addresses are never sent. Upstreams must support it. Changing it
-# clears the cache. Empty: off.
+# EDNS Client Subnet (RFC 7871): name servers answer for the network a
+# client is in. Off by default; choose one of the two below.
+#
+# Each client's own network: its address cut to ipv4_prefix (IPv6:
+# ipv6_prefix) bits, or the network in its query's own client subnet, is
+# sent to name servers (or the upstreams), and answers are kept by the
+# network they are for. Clients on private networks send none, nor does a
+# query whose own option says /0. Clients' networks are seen by the name
+# servers asked. Changing it clears the cache.
+client_networks = false
+ipv4_prefix = 24
+ipv6_prefix = 56
+# Or one fixed network (an address stands for its /24 or /56), sent with
+# every query instead: clients' networks are never sent. Upstreams must
+# support it. Changing it clears the cache. Empty: off.
 address = ""
 # For measurement tools such as DomainNova: a secret DoH path that sends each
 # query's own client subnet to name servers. Its answers bypass the cache.
@@ -209,8 +220,8 @@ address = ""
 # reached through tunnels, that only pass questions on). Nothing about
 # clients is sent: names whose answers depend on where they are asked from
 # are asked from here and through every exit at once, whoever needs them.
-# Needs recursion; not with ecs.address. This node's own: never taken from
-# a primary. Only enabled can also be changed in the admin interface (DNS &
+# Needs recursion; not with EDNS Client Subnet. This node's own: never
+# taken from a primary. Only enabled can also be changed in the admin interface (DNS &
 # upstreams > Answer location); the rest only here. See
 # docs/private-locality.md.
 enabled = false

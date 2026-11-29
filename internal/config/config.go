@@ -159,6 +159,14 @@ type Config struct {
 		// Address is a network ("1.2.3.0/24") or an address in it,
 		// sent as the EDNS Client Subnet of every query. Empty: off.
 		Address string
+		// ClientNetworks sends each client's own network instead (RFC
+		// 7871): its address cut to IPv4Prefix (IPv6: IPv6Prefix) bits,
+		// or the network in its query's own option. Answers are kept by
+		// the network they are for. Not with Address, nor with private
+		// locality.
+		ClientNetworks bool
+		IPv4Prefix     int // 8 to 24; 24 by default
+		IPv6Prefix     int // 16 to 56; 56 by default
 		// ClientPath is a DoH path, kept secret, on which a query's own
 		// EDNS Client Subnet is sent to name servers, for tools that
 		// measure how names resolve from a given network. Such answers
@@ -311,6 +319,7 @@ func Defaults() *Config {
 	c.Recursion.QNameMinimisation = true
 	c.Recursion.IPv6 = true
 	c.Recursion.Fallback = true
+	c.ECS.IPv4Prefix, c.ECS.IPv6Prefix = 24, 56
 	return c
 }
 
@@ -502,6 +511,15 @@ func (c *Config) validate(lines map[string]int) (Errors, []string) {
 	}
 	if _, err := parseClientSubnet(c.ECS.Address); err != nil {
 		bad("ecs.address", err.Error())
+	}
+	if c.ECS.ClientNetworks && c.ECS.Address != "" {
+		bad("ecs.client_networks", "choose one: each client's own network, or one fixed network for all (ecs.address). Turn one off")
+	}
+	if p := c.ECS.IPv4Prefix; p < 8 || p > 24 {
+		bad("ecs.ipv4_prefix", "must be between 8 and 24 (RFC 7871 recommends 24)")
+	}
+	if p := c.ECS.IPv6Prefix; p < 16 || p > 56 {
+		bad("ecs.ipv6_prefix", "must be between 16 and 56 (RFC 7871 recommends 56)")
 	}
 	if p := c.ECS.ClientPath; p != "" {
 		switch {
@@ -710,6 +728,8 @@ func (c *Config) validateLocality(lines map[string]int, errs Errors, warns []str
 		bad("locality.enabled", "needs recursion.enabled: answers are asked from the domains' own name servers, from here and through the exits")
 	case c.ECS.Address != "":
 		bad("locality.enabled", "choose one: ecs.address sends one network for every client; private locality asks from where clients are instead. Empty ecs.address, or turn locality off")
+	case c.ECS.ClientNetworks:
+		bad("locality.enabled", "choose one: ecs.client_networks sends each client's network; private locality sends nothing about clients. Turn one off")
 	case err == nil && len(exits) == 0:
 		bad("locality.exits", "private locality needs at least one exit")
 	}
@@ -1084,6 +1104,9 @@ var fields = map[string]field{
 	"dnstap.full_ip":             boolean(func(c *Config) *bool { return &c.Dnstap.FullIP }),
 	"ecs.address":                str(func(c *Config) *string { return &c.ECS.Address }),
 	"ecs.client_path":            str(func(c *Config) *string { return &c.ECS.ClientPath }),
+	"ecs.client_networks":        boolean(func(c *Config) *bool { return &c.ECS.ClientNetworks }),
+	"ecs.ipv4_prefix":            integer(func(c *Config) *int { return &c.ECS.IPv4Prefix }),
+	"ecs.ipv6_prefix":            integer(func(c *Config) *int { return &c.ECS.IPv6Prefix }),
 	"locality.enabled":           boolean(func(c *Config) *bool { return &c.Locality.Enabled }),
 	"locality.exits":             strList(func(c *Config) *[]string { return &c.Locality.Exits }),
 	"locality.exit_timeout":      duration(func(c *Config) *time.Duration { return &c.Locality.ExitTimeout }),

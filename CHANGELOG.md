@@ -4,6 +4,54 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.0 (2026-11-29)
+
+**EDNS Client Subnet with each client's own network.** ECS can now send
+each client's network, as RFC 7871 intends, so name servers answer for
+where each client is, and answers are kept by the network they are for.
+Off by default; one network for all clients (`ecs.address`) works as
+before. Nothing to change on upgrade.
+
+### Added
+
+- **Each client's own network** (`ecs.client_networks`). The client's
+  address cut to /24 (IPv6: /56; `ecs.ipv4_prefix`, `ecs.ipv6_prefix`),
+  or the network in its query's own client subnet, goes to the upstreams
+  or, with recursion, to the name servers asked for the client's own
+  names: never the whole address, never to the servers of the root or of
+  top-level domains, nor with the lookups made on the way. Clients on
+  private networks, and queries whose own option says /0, send none. A
+  query with its own option gets it back with the scope.
+- **Answers kept by the network they are for** (RFC 7871 7.3.1). An answer
+  for every network (scope 0) is kept once for all clients; one with a
+  narrower scope serves only the clients within it; one asked for without
+  a network serves only clients without one. Answers for one network are
+  not saved with `cache.persist`, and turning it on or off, or changing a
+  length, clears the cache.
+- **Answer location** chooses among this server's location, EDNS Client
+  Subnet (each client's own network, or one for all) and private
+  locality. The overview, the *Private locality* page and the public
+  status page say which is in use; the status page states that visitors'
+  networks are sent, and how much of them. API: `features.ecs_clients`
+  and `privacy.client_networks` in `GET /status`, `client_networks` in
+  `/status.json` ([docs/client-subnet.md](./docs/client-subnet.md)).
+
+### Changed
+
+- The servers of the root and of top-level domains no longer get a client
+  subnet, of any kind: they answer the same for every network.
+- On `ecs.client_path`, the lookups made on the way (a name server's
+  address) no longer carry the measured network, and a referral made for
+  it is not kept for other lookups.
+
+### Fixed
+
+- **Answers for one network, with DNSSEC.** An answer looked up for one
+  network on `ecs.client_path` was kept in the shared cache once
+  validated, positive or negative, and could reach other clients until it
+  expired. Such answers now stay out, as unsigned ones always did. (Since
+  1.3.0.)
+
 ## 2.1.0 (2026-11-29)
 
 **Hint exits for private locality.** An exit can now be a network instead

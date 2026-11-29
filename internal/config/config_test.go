@@ -359,6 +359,51 @@ func TestClientSubnetNotOnInternet(t *testing.T) {
 	}
 }
 
+// ecs.client_networks: each client's own network, cut to the prefix
+// lengths (24 and 56 by default, at most those); not with ecs.address,
+// nor with private locality.
+func TestClientNetworksSettings(t *testing.T) {
+	c := Defaults()
+	if c.ECS.ClientNetworks || c.ECS.IPv4Prefix != 24 || c.ECS.IPv6Prefix != 56 {
+		t.Fatalf("defaults: %+v", c.ECS)
+	}
+	keyErr := func(c *Config) map[string]bool {
+		errs, _ := c.validate(nil)
+		out := map[string]bool{}
+		for _, e := range errs {
+			out[e.Key] = true
+		}
+		return out
+	}
+	c.Server.Mode = ModePublic
+	c.ECS.ClientNetworks = true
+	if errs := keyErr(c); errs["ecs.client_networks"] || errs["ecs.ipv4_prefix"] || errs["ecs.ipv6_prefix"] {
+		t.Fatalf("on: %v", errs)
+	}
+	c.ECS.Address = "1.2.3.0/24"
+	if !keyErr(c)["ecs.client_networks"] {
+		t.Error("both a fixed network and clients' own accepted")
+	}
+	c.ECS.Address = ""
+	for _, bad := range [][2]int{{7, 56}, {25, 56}, {24, 15}, {24, 57}} {
+		c.ECS.IPv4Prefix, c.ECS.IPv6Prefix = bad[0], bad[1]
+		if errs := keyErr(c); !errs["ecs.ipv4_prefix"] && !errs["ecs.ipv6_prefix"] {
+			t.Errorf("prefixes %v accepted", bad)
+		}
+	}
+	c.ECS.IPv4Prefix, c.ECS.IPv6Prefix = 20, 48
+	c.Recursion.Enabled = true
+	c.Locality.Enabled = true
+	c.Locality.Exits = []string{"exit-a 10.66.1.2 XA"}
+	if !keyErr(c)["locality.enabled"] {
+		t.Error("private locality accepted with clients' networks sent")
+	}
+	cfg, _, _, err := Load(append(minimal(), "\n[ecs]\nclient_networks = true\nipv4_prefix = 20\n"...))
+	if err != nil || !cfg.ECS.ClientNetworks || cfg.ECS.IPv4Prefix != 20 || cfg.ECS.IPv6Prefix != 56 {
+		t.Fatalf("from a file: %+v %v", cfg, err)
+	}
+}
+
 // Rebinding protection is on by default; with an upstream on the local
 // network (a router, an office's own server), the names it answers with
 // private addresses would get none, and the configuration says so.

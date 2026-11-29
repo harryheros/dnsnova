@@ -47,6 +47,13 @@ type Config struct {
 	// that network. It is one fixed network for everyone: the cache holds
 	// that one view, and is cleared when it changes.
 	ECS []byte
+	// ClientSubnets takes each client's own network from the client subnet
+	// option of the query given to Exchange (the resolver puts it there):
+	// the client's own chain is asked with it, and neither comes from nor
+	// goes into the shared cache, as with ExchangeSubnet; the lookups made
+	// on the way are shared and carry none. The response says how far the
+	// answer holds (RFC 7871 7.3.1), for the resolver to keep it by network.
+	ClientSubnets bool
 	// NTAs are negative trust anchors (RFC 7646): domains (wire format,
 	// lowercase) whose answers are not validated, for a domain whose
 	// DNSSEC is known to be broken.
@@ -351,6 +358,9 @@ type task struct {
 	pinned     bool
 	clientView int
 	splice     *splice
+	// scope: how far the answer to a client's network holds, the widest
+	// scope any reply in its chain gave (RFC 7871 7.3.1)
+	scope int
 }
 
 // shared reports whether this lookup may read and fill the shared cache:
@@ -376,8 +386,12 @@ func (r *Recursor) Exchange(ctx context.Context, msg []byte) ([]byte, error) {
 	return r.answerQuery(ctx, msg, false, nil)
 }
 
-// subnetKey carries an EDNS Client Subnet option for one lookup.
+// subnetKey carries an EDNS Client Subnet option for one lookup: a
+// client's own chain (depth 1). The lookups made on the way see onTheWay
+// instead, and ask as any other lookup does.
 type subnetKey struct{}
+
+type onTheWay struct{}
 
 // ExchangeSubnet answers msg as Exchange does, but for the network in ecs
 // (an EDNS Client Subnet option, dnsmsg.ClientSubnet): name servers are
@@ -421,6 +435,13 @@ func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pi
 	// data that fails is still given to this client (RFC 6840 5.9), in
 	// respond.
 	validate := cfg.DNSSEC && q.Flags&m.FlagCD == 0
+	var echo []byte // the client subnet option the response says the scope in
+	if cfg.ClientSubnets && !private && pin == nil {
+		if p, ok, err := m.QueryClientSubnet(msg); err == nil && ok && p.Bits() > 0 {
+			echo = m.ClientSubnet(p)
+			ctx, private = WithSubnet(ctx, echo), true
+		}
+	}
 	t := newTask()
 	t.private = private
 	if pin != nil {
@@ -443,7 +464,12 @@ func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pi
 			x.Set(r.variants(q, flags, t.splice, cfg.DNSSEC, validate))
 		}
 	}
-	return r.respond(q, flags, ans, validate), nil
+	resp := r.respond(q, flags, ans, validate)
+	if echo != nil {
+		echo[7] = byte(t.scope)
+		resp = m.AddOptions(resp, echo)
+	}
+	return resp, nil
 }
 
 // answer is the result of a resolution.

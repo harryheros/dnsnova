@@ -37,7 +37,7 @@ type locServer struct {
 
 // localityOn reports whether private locality is in use.
 func localityOn(c *config.Config) bool {
-	return c.Locality.Enabled && c.Recursion.Enabled && c.ECS.Address == "" && len(c.Locality.Exits) > 0
+	return c.Locality.Enabled && c.Recursion.Enabled && c.ECS.Address == "" && !c.ECS.ClientNetworks && len(c.Locality.Exits) > 0
 }
 
 // localityMapper returns what the resolver picks views with (nil: off).

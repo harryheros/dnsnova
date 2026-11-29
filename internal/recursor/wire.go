@@ -66,6 +66,9 @@ type message struct {
 	ede        []uint16 // Extended DNS Error codes the server sent
 	cookie     []byte   // the COOKIE option's data (RFC 7873), nil without one
 	subnet     []byte   // the client subnet option's data (RFC 7871), nil without one
+	// scope: asked with a client subnet, how far the answer holds (see
+	// scopeFor); 0 otherwise
+	scope int
 }
 
 func (msg *message) aa() bool { return msg.flags&m.FlagAA != 0 }

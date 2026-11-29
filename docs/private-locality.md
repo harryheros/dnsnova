@@ -90,14 +90,17 @@ for everyone; looking a client up in it sends nothing anywhere.
 - Not content networks that choose their server when the client connects
   (anycast): they are right whatever the resolver.
 
-Compared with `ecs.address`, which sends one network for every client:
-that tells name servers the network, gives every client the same answer,
-and some name servers honor a client subnet only from resolvers they have
-an agreement with. Private locality with tunnel exits sends no subnet and
-works with every name server; it costs one small host per place, and more
-questions for the names that vary. Hint exits cost no host, and give each
-place its own answer, but only from name servers that honor a client
-subnet. The two settings cannot be on together.
+Compared with [EDNS Client Subnet](./client-subnet.md): with each
+client's own network (`ecs.client_networks`), name servers see it and
+answer for it, closely, wherever the client is; with one network for all
+(`ecs.address`), they see that network and give every client the same
+answer. Either way, only name servers that honor a client subnet (some do
+only from resolvers they have an agreement with). Private locality with
+tunnel exits sends nothing about clients and works with every name server;
+it costs one small host per place, and more questions for the names that
+vary. Hint exits cost no host, and give each place its own answer, but only
+from name servers that honor a client subnet. ECS and private locality
+cannot be on together.
 
 ## Setting up a tunnel exit
 
@@ -229,12 +232,13 @@ exits are its own tunnels): it is never taken from a primary, and the
 exits and their limits are changed only in the file on the server. Once
 exits are set, it is turned on and off in the admin interface too:
 *Settings › DNS & upstreams › Answer location*, which chooses among this
-server's answers, one network (`ecs.address`) and private locality. The
+server's answers, EDNS Client Subnet (each client's network, or one for
+all) and private locality. The
 *Private locality* page says, while it is off, what it still needs.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `enabled` | `false` | Turns it on (needs recursion, not with `ecs.address`) |
+| `enabled` | `false` | Turns it on (needs recursion, not with EDNS Client Subnet) |
 | `exits` | none | The exits, tunnel or hint, as above (up to 16) |
 | `exit_timeout` | `800ms` | How long a client waits for its exit's answer |
 | `fanout_qps` | `200` | Names asked from every place, per second at most |

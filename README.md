@@ -2,7 +2,7 @@
 
 > A secure DNS resolver for home networks, offices, and multi-region public DNS services.
 
-[![Version](https://img.shields.io/badge/version-v2.1.0-blue.svg)](https://github.com/harryheros/dnsnova/releases)
+[![Version](https://img.shields.io/badge/version-v2.2.0-blue.svg)](https://github.com/harryheros/dnsnova/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20arm-lightgrey.svg)](#install)
 [![CI](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml/badge.svg)](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml)
@@ -46,7 +46,7 @@ The setup wizard creates an administrator account and guides you through access,
 - **Recursive resolution or forwarding**: resolve queries directly by contacting root and authoritative name servers, with DNSSEC validation and QNAME minimization; or forward them to upstream resolvers over DoH (HTTP/2 or HTTP/3), DoT, or DoQ. If fallback is enabled, DNSNova may forward a query to an upstream resolver when authoritative servers are unreachable; with fallback off or no upstream resolver configured, queries go to other resolvers only for the forward zones you configure.
 - **Opt-in filtering**: the standard endpoints answer everything; a separate address, host name, or DoH path blocks ads, trackers, malware, and CNAME-cloaked trackers. The default list is [ShieldNova](https://github.com/harryheros/shieldnova) (free to use with DNSNova, commercially too); adblock-style, hosts, RPZ, and domain lists also work. A failed list update never replaces a working list; *Test a filtering rule* shows which list blocks a name, and one click adds it to the allowlist.
 - **Client groups**: clients grouped by network, each group with its own filtering policy and its own blocked or allowed domains (the finance office filtered, the lab never, social networks blocked for guests).
-- **Local records** such as `nas.home`; **forward zones**, such as an office's Active Directory or a router's device names, resolved only there; denied clients; and EDNS Client Subnet for a network you choose (never your clients' addresses).
+- **Local records** such as `nas.home`; **forward zones**, such as an office's Active Directory or a router's device names, resolved only there; denied clients; and EDNS Client Subnet: each client's own network (cut to /24 or /56, never the whole address), or one network you choose ([docs/client-subnet.md](./docs/client-subnet.md)).
 - **Private locality** (optional): distant clients get the CDN answers authoritative name servers give for their own location, so content is served from near them. Location-dependent names are also resolved as seen from other places, shared by all clients: through lightweight tunnel exits, or hint exits that need no host and send a fixed network for each place; no client's address or network is sent ([docs/private-locality.md](./docs/private-locality.md)).
 - **DNS rebinding protection**: a public name that resolves to an address in your network is answered without it, so a web page cannot reach your router, NAS, or printer through it; your own names are exempt, and one click in the query log allows a public name you gave a device on your network.
 
