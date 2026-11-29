@@ -782,7 +782,8 @@ upgrade() {
     step "Upgrading dnsnova ${old:-}"
     if [ "$GIVEN" -eq 1 ]; then
         warn "DNSNova is already installed: these options apply only to new installations; your existing configuration is still at $CONF"
-        warn "change settings in the web interface or in $CONF (or uninstall first with -u --purge, which deletes the configuration and stored data)"
+        warn "change settings in the web interface or in $CONF, or uninstall first (this deletes the configuration and stored data):"
+        echo "    curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- -u --purge"
     fi
     download
     if [ -n "$old" ] && [ "$old" = "$NEW_VERSION" ] && [ -z "$VERSION" ]; then
@@ -819,7 +820,8 @@ uninstall() {
         if [ -z "$ROOT" ] && id "$USER_NAME" >/dev/null 2>&1; then userdel "$USER_NAME" 2>/dev/null || true; fi
         ok "configuration, data and the $USER_NAME user removed"
     else
-        ok "configuration kept in $ETC (remove everything with: -u --purge)"
+        ok "configuration kept in $ETC; to remove it and the stored data too:"
+        echo "    curl -fsSL https://raw.githubusercontent.com/$REPO/main/install.sh | sh -s -- -u --purge"
         if [ -d "$VAR/querylog" ]; then
             warn "query records kept in $VAR/querylog; delete them with: rm -r $VAR/querylog"
         fi
