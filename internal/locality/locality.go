@@ -7,14 +7,17 @@
 // A resolver far from its clients sends them to servers near itself. EDNS
 // Client Subnet fixes that by telling name servers the client's network.
 // Private locality fixes it without that: the server also asks from a few
-// other places (exits: small hosts that only pass the questions on), and
-// each client gets the answer given where it is.
+// other places (exits: small hosts that only pass the questions on, or
+// hints: a network that stands for a place), and each client gets the
+// answer given where it is.
 //
 // The rules that keep it private:
 //
 //   - A client's address, and the country or network it is in, only pick
 //     an answer inside the server. They are never sent, and never written
-//     to disk.
+//     to disk. (A hint exit sends a network, but the one set for its place
+//     in the configuration, the same for every question; never one taken
+//     from a client.)
 //   - What is sent does not depend on who asked: a name whose answers
 //     depend on where they are asked from is asked from every place at
 //     once, whoever needs it. Name servers and exits see what they would
@@ -36,21 +39,33 @@ import (
 	"sync/atomic"
 )
 
-// Exit is a place questions can leave from besides the server itself: a
-// host reached through a tunnel, to which the server sends questions from
-// a source address of its own (Local) that the system routes into the
-// tunnel.
+// Exit is a place questions can leave from besides the server itself, of
+// one of two kinds:
+//
+//   - a tunnel exit: a host reached through a tunnel, to which the server
+//     sends questions from a source address of its own (Local) that the
+//     system routes into the tunnel;
+//   - a hint exit: no host. Questions leave from the server itself with an
+//     EDNS Client Subnet option (RFC 7871) for Hint, a network that stands
+//     for the place: set in the configuration, the same for every question,
+//     never a client's. Name servers that honor a client subnet answer as
+//     for that place; to the others it is the server itself.
 type Exit struct {
 	Name string
 	// Local are the source addresses questions to name servers are sent
 	// from: at most one IPv4 and one IPv6 address. Name servers of the
-	// other family are not asked through this exit.
+	// other family are not asked through this exit. None for a hint exit.
 	Local []netip.Addr
+	// Hint is a hint exit's network; the zero Prefix for a tunnel exit.
+	Hint netip.Prefix
 	// Countries (ISO 3166 codes, upper case) and Networks are the clients
 	// this exit answers for. A network wins over a country.
 	Countries []string
 	Networks  []netip.Prefix
 }
+
+// IsHint reports whether e is a hint exit.
+func (e *Exit) IsHint() bool { return e.Hint.IsValid() }
 
 // LocalFor returns the exit's source address for the family of a, if any.
 func (e *Exit) LocalFor(a netip.Addr) (netip.Addr, bool) {
@@ -71,10 +86,12 @@ const MaxExits = 16
 //	exit-a 10.66.1.2 XA XB
 //	exit-b 10.66.2.2,fd66:2::2 XC,XD,XE
 //	office-b 10.66.3.2 10.20.0.0/16
+//	hint-f ecs:192.0.2.0/24 XF
 //
 // a name, the source addresses that lead into its tunnel (an IPv4 address,
-// an IPv6 address or both, separated by a comma), then the clients it
-// answers for: country codes and networks, separated by spaces or commas.
+// an IPv6 address or both, separated by a comma) or, for a hint exit, ecs:
+// and the network that stands for its place, then the clients it answers
+// for: country codes and networks, separated by spaces or commas.
 func ParseExits(list []string) ([]Exit, error) {
 	if len(list) > MaxExits {
 		return nil, fmt.Errorf("at most %d exits", MaxExits)
@@ -84,10 +101,11 @@ func ParseExits(list []string) ([]Exit, error) {
 	locals := map[netip.Addr]string{}
 	countries := map[string]string{}
 	nets := map[netip.Prefix]string{}
+	hints := map[netip.Prefix]string{}
 	for _, e := range list {
 		f := strings.Fields(strings.ReplaceAll(e, ", ", ","))
 		if len(f) < 3 {
-			return nil, fmt.Errorf("%q: write a name, the address queries leave from, and the clients it serves, such as \"exit-a 10.66.1.2 XA,XB\"", e)
+			return nil, fmt.Errorf("%q: write a name, the address queries leave from (or ecs: and a network, for a hint exit), and the clients it serves, such as \"exit-a 10.66.1.2 XA,XB\"", e)
 		}
 		x := Exit{Name: strings.ToLower(f[0])}
 		if len(x.Name) > 32 || strings.Trim(x.Name, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" || x.Name == "server" {
@@ -97,7 +115,21 @@ func ParseExits(list []string) ([]Exit, error) {
 			return nil, fmt.Errorf("%q: exit listed twice", f[0])
 		}
 		names[x.Name] = true
+		if h, ok := strings.CutPrefix(strings.ToLower(f[1]), "ecs:"); ok {
+			p, err := ParseHint(h)
+			if err != nil {
+				return nil, fmt.Errorf("%q: %v", e, err)
+			}
+			if other, ok := hints[p]; ok {
+				return nil, fmt.Errorf("%q: %s is already exit %s's", e, p, other)
+			}
+			hints[p] = x.Name
+			x.Hint = p
+		}
 		for _, s := range strings.Split(f[1], ",") {
+			if x.IsHint() {
+				break
+			}
 			a, err := netip.ParseAddr(s)
 			if err != nil || a.Zone() != "" {
 				return nil, fmt.Errorf("%q: %q is not an address (the source address that leads into the exit's tunnel)", e, s)
@@ -150,7 +182,83 @@ func ParseExits(list []string) ([]Exit, error) {
 		}
 		out = append(out, x)
 	}
+	// a hint stands for a place, never for clients: not one of the networks
+	// clients are placed by (it would be theirs, sent with every question)
+	for _, x := range out {
+		for n, other := range nets {
+			if x.IsHint() && x.Hint.Overlaps(n) {
+				return nil, fmt.Errorf("exit %s: its network %s overlaps %s, clients of exit %s: a hint exit's network stands for a place, never for clients", x.Name, x.Hint, n, other)
+			}
+		}
+	}
 	return out, nil
+}
+
+// ParseHint reads a hint exit's network: a network, or an address, which
+// stands for its /24 (IPv6: /56), the sizes RFC 7871 recommends. It must be
+// on the internet, and no narrower than those.
+func ParseHint(s string) (netip.Prefix, error) {
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		a, aerr := netip.ParseAddr(s)
+		if aerr != nil || a.Zone() != "" {
+			return netip.Prefix{}, fmt.Errorf("%q is not a network (a hint exit is ecs: and the network that stands for its place)", s)
+		}
+		p = netip.PrefixFrom(a, 24)
+		if a.Is6() {
+			p = netip.PrefixFrom(a, 56)
+		}
+	}
+	if p.Addr().Is4In6() {
+		return netip.Prefix{}, fmt.Errorf("%s: write an IPv4 network as such", p)
+	}
+	p = p.Masked()
+	most := 24
+	if p.Addr().Is6() {
+		most = 56
+	}
+	switch {
+	case p.Bits() < 8 || p.Bits() > most:
+		return netip.Prefix{}, fmt.Errorf("%s: a hint exit's network is /8 to /%d", p, most)
+	case !OnInternet(p):
+		return netip.Prefix{}, fmt.Errorf("%s: a hint exit's network must be on the internet: name servers answer by where it is", p)
+	}
+	return p, nil
+}
+
+// notOnInternet are networks that are nobody's on the internet: private,
+// loopback, link-local and multicast ones, and special-purpose ranges (RFC
+// 6890 and its updates: shared address space behind carrier NAT,
+// documentation, benchmarking, reserved). For IPv6, only global unicast
+// (2000::/3) is on the internet, less these.
+var notOnInternet = func() []netip.Prefix {
+	var ps []netip.Prefix
+	for _, s := range []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+		"192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+		"224.0.0.0/4", "240.0.0.0/4",
+		"2001::/23", "2001:db8::/32", "3fff::/20",
+	} {
+		ps = append(ps, netip.MustParsePrefix(s))
+	}
+	return ps
+}()
+
+var globalUnicast6 = netip.MustParsePrefix("2000::/3")
+
+// OnInternet reports whether p is a network on the internet: none of it
+// private, loopback, link-local, multicast or special-purpose.
+func OnInternet(p netip.Prefix) bool {
+	a := p.Addr()
+	if !p.IsValid() || a.Is4In6() || a.Zone() != "" || (a.Is6() && (p.Bits() < 3 || !globalUnicast6.Contains(a))) {
+		return false
+	}
+	for _, s := range notOnInternet {
+		if s.Overlaps(p) {
+			return false
+		}
+	}
+	return true
 }
 
 // ServerName is what the views of the server itself are called.
@@ -201,6 +309,9 @@ func (m *Mapper) Signature() string {
 	names := make([]string, len(m.exits))
 	for i, x := range m.exits {
 		names[i] = x.Name
+		if x.IsHint() { // another network: other answers
+			names[i] += "=" + x.Hint.String()
+		}
 	}
 	return strings.Join(names, " ")
 }

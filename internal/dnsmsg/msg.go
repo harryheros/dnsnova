@@ -47,10 +47,11 @@ const (
 	RcodeBadCookie = 23
 
 	// EDNS options (RFC 6891).
-	OptNSID    = 3  // Name Server Identifier, RFC 5001
-	OptCookie  = 10 // DNS Cookies, RFC 7873
-	OptPadding = 12 // RFC 7830
-	OptEDE     = 15 // Extended DNS Errors, RFC 8914
+	OptNSID         = 3  // Name Server Identifier, RFC 5001
+	OptClientSubnet = 8  // EDNS Client Subnet, RFC 7871
+	OptCookie       = 10 // DNS Cookies, RFC 7873
+	OptPadding      = 12 // RFC 7830
+	OptEDE          = 15 // Extended DNS Errors, RFC 8914
 
 	// Extended DNS Error codes (RFC 8914) used by dnsnova.
 	EDEOther        = 0
@@ -523,10 +524,8 @@ func ClientSubnet(p netip.Prefix) []byte {
 		family = 2
 	}
 	addr = addr[:(p.Bits()+7)/8]
-	return append([]byte{0, optClientSubnet, 0, byte(4 + len(addr)), 0, family, byte(p.Bits()), 0}, addr...)
+	return append([]byte{0, OptClientSubnet, 0, byte(4 + len(addr)), 0, family, byte(p.Bits()), 0}, addr...)
 }
-
-const optClientSubnet = 8
 
 // WithID returns a copy of msg with a new message ID.
 func WithID(msg []byte, id uint16) []byte {
@@ -855,7 +854,7 @@ func QueryClientSubnet(msg []byte) (netip.Prefix, bool, error) {
 			return nil
 		}
 		return eachOption(msg[rr.RDOff:rr.End], func(code uint16, data []byte) {
-			if code != optClientSubnet {
+			if code != OptClientSubnet {
 				return
 			}
 			if found || len(data) < 4 {

@@ -200,6 +200,7 @@ func (s *Server) PublicStatus() admin.PublicInfo {
 	info.Recursion = c.Recursion.Enabled
 	info.Locality = localityOn(c)
 	info.ClientSubnet = c.ECS.Address != ""
+	info.LocalityHints = localityOn(c) && len(c.LocalityHints()) > 0
 	if c.Recursion.Enabled && s.Rec != nil && s.Rec.Healthy() && !s.Rec.Intercepted() {
 		info.Healthy = true
 	}

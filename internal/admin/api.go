@@ -312,7 +312,8 @@ func (a *Admin) status(w http.ResponseWriter, r *http.Request, c *call) {
 			"query_export":          a.b.Dnstap().On,                               // sent to a log collector (dnstap)
 			"client_ip_upstream":    false,                                         // clients' addresses are never sent on
 			"client_subnet":         ecsShown(cfg),                                 // the one fixed ecs.address sent instead, or ""
-			"locality":              cfg.Locality.Enabled && cfg.Recursion.Enabled, // private locality: answers for where clients are, nothing sent
+			"locality":              cfg.Locality.Enabled && cfg.Recursion.Enabled, // private locality: answers for where clients are, nothing about them sent
+			"locality_subnets":      localitySubnets(cfg),                          // its hint exits' fixed networks, sent instead of a client's
 			"telemetry":             false,
 			"zero_rtt":              false,
 			"private_ptr_answered":  true,
@@ -1054,6 +1055,15 @@ func valueOf(x any, depth int) (config.Value, error) {
 }
 
 // ecsShown is the network sent as EDNS Client Subnet, or "" when off.
+// localitySubnets returns the hint exits' networks while private locality
+// is on: sent as EDNS Client Subnet, one for each place, never a client's.
+func localitySubnets(c *config.Config) []string {
+	if !c.Locality.Enabled || !c.Recursion.Enabled {
+		return []string{}
+	}
+	return c.LocalityHints()
+}
+
 func ecsShown(c *config.Config) string {
 	if p, ok := c.ClientSubnet(); ok {
 		return p.String()

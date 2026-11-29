@@ -20,7 +20,9 @@ import (
 //
 // Some name servers answer by where the question comes from (see package
 // locality). Besides the server itself, questions can leave from exits:
-// hosts reached through tunnels, which only pass them on. Each exit is a
+// hosts reached through tunnels, which only pass them on, or hint exits,
+// which leave from here with the network set for their place (an EDNS
+// Client Subnet option, the same for every question). Each exit is a
 // view; the server is view 0.
 //
 // Which zones answer by where they are asked from is learned: now and then
@@ -66,12 +68,14 @@ const (
 )
 
 // exitPath is one exit: its sockets, what is known about name servers seen
-// through it, and its health.
+// through it, and its health. A hint exit has no sockets of its own (its
+// questions leave from here) but the client subnet option it sends.
 type exitPath struct {
 	view  int
 	name  string
 	ex    locality.Exit
-	socks *sockPool
+	socks *sockPool // nil: a hint exit
+	hint  []byte    // a hint exit's EDNS Client Subnet option
 	infra *infra
 	// health: timeouts in a row, unused until (unix nanos), times taken
 	// out in a row (for the pause), last answer (unix nanos), smoothed
@@ -86,9 +90,28 @@ type exitPath struct {
 	queries   atomic.Int64
 	timeouts  atomic.Int64
 	fallbacks atomic.Int64 // clients given the server's answer because this exit's was late or failed
+	// a hint exit's answers that came with its network, and those a name
+	// server said it used (a client subnet scope above 0)
+	hintAnswers, hintUsed atomic.Int64
 }
 
 func (e *exitPath) local(a netip.Addr) (netip.Addr, bool) { return e.ex.LocalFor(a) }
+
+// tunnel reports whether questions through e leave from another host (a
+// tunnel exit): not from here (nil) nor from here with a hint.
+func (e *exitPath) tunnel() bool { return e != nil && e.hint == nil }
+
+// noteHint counts an answer to a question that carried the hint, and
+// whether the name server used it: its reply's client subnet option is for
+// the network asked about (RFC 7871, 7.3) with a scope above 0.
+func (e *exitPath) noteHint(reply []byte) {
+	e.hintAnswers.Add(1)
+	sent := e.hint[4:] // family (2 bytes), source prefix length, scope (0), address
+	if len(reply) == len(sent) && reply[3] > 0 && reply[0] == sent[0] && reply[1] == sent[1] && reply[2] == sent[2] &&
+		string(reply[4:]) == string(sent[4:]) {
+		e.hintUsed.Add(1)
+	}
+}
 
 // usable reports whether the exit is in use (not taken out after timeouts).
 func (e *exitPath) usable(now time.Time) bool { return now.UnixNano() >= e.down.Load() }
@@ -166,13 +189,15 @@ func (lc *locState) exit(view int) *exitPath {
 
 func (lc *locState) close() {
 	for _, e := range lc.exits {
-		e.socks.closeAll()
+		if e.socks != nil {
+			e.socks.closeAll()
+		}
 	}
 }
 
 func sameExits(a, b []locality.Exit) bool {
 	return slices.EqualFunc(a, b, func(x, y locality.Exit) bool {
-		return x.Name == y.Name && slices.Equal(x.Local, y.Local)
+		return x.Name == y.Name && slices.Equal(x.Local, y.Local) && x.Hint == y.Hint
 	})
 }
 
@@ -193,15 +218,20 @@ func (r *Recursor) setLocality(c *LocalityConfig) {
 	if old == nil || !sameExits(exitConfigs(old), c.Exits) {
 		lc = &locState{runs: map[string]*forkRun{}}
 		for i, x := range c.Exits {
-			p := &sockPool{exit: true}
-			for _, a := range x.Local {
-				if a.Is4() {
-					p.local[0] = a
-				} else {
-					p.local[1] = a
+			e := &exitPath{view: i + 1, name: x.Name, ex: x, infra: newInfra()}
+			if x.IsHint() {
+				e.hint = m.ClientSubnet(x.Hint)
+			} else {
+				e.socks = &sockPool{exit: true}
+				for _, a := range x.Local {
+					if a.Is4() {
+						e.socks.local[0] = a
+					} else {
+						e.socks.local[1] = a
+					}
 				}
 			}
-			lc.exits = append(lc.exits, &exitPath{view: i + 1, name: x.Name, ex: x, socks: p, infra: newInfra()})
+			lc.exits = append(lc.exits, e)
 		}
 		if old != nil {
 			lc.zones.take(&old.zones)
@@ -980,6 +1010,12 @@ type ExitStatus struct {
 	Queries   int64     `json:"queries"`
 	Timeouts  int64     `json:"timeouts"`
 	Fallbacks int64     `json:"fallbacks"`
+	// Subnet: a hint exit's network ("" for a tunnel exit); SubnetAnswers:
+	// answers to questions that carried it; SubnetUsed: those whose name
+	// server said it used it
+	Subnet        string `json:"subnet,omitempty"`
+	SubnetAnswers int64  `json:"subnet_answers"`
+	SubnetUsed    int64  `json:"subnet_used"`
 }
 
 // LocalityStatus is private locality's state; nil when it is off.
@@ -1003,7 +1039,11 @@ func (r *Recursor) Locality() *LocalityStatus {
 	st.ZonesVarying, st.ZonesKnown = lc.zones.counts()
 	for _, e := range lc.exits {
 		es := ExitStatus{Name: e.name, Up: e.usable(now), RTTMS: float64(e.rtt.Load()) / 1e6,
-			Queries: e.queries.Load(), Timeouts: e.timeouts.Load(), Fallbacks: e.fallbacks.Load()}
+			Queries: e.queries.Load(), Timeouts: e.timeouts.Load(), Fallbacks: e.fallbacks.Load(),
+			SubnetAnswers: e.hintAnswers.Load(), SubnetUsed: e.hintUsed.Load()}
+		if e.ex.IsHint() {
+			es.Subnet = e.ex.Hint.String()
+		}
 		if !es.Up {
 			es.DownUntil = time.Unix(0, e.down.Load())
 		}
@@ -1131,9 +1171,9 @@ func validWireName(s string) bool {
 }
 
 // usableAddrs drops the addresses of a family the exit has no source
-// address for (nil: from here, all).
+// address for (from here, and through a hint exit: all).
 func (e *exitPath) usableAddrs(addrs []netip.Addr) []netip.Addr {
-	if e == nil {
+	if !e.tunnel() {
 		return addrs
 	}
 	return slices.DeleteFunc(addrs, func(a netip.Addr) bool {

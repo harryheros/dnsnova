@@ -72,6 +72,45 @@ measure_path = "`+measurePath+`"
 	}
 }
 
+// A hint exit on a running server: shown with its network, counted in the
+// metrics, and stated on the public status page (a fixed network for each
+// place is sent, never a visitor's own).
+func TestLocalityHintExit(t *testing.T) {
+	s, _, _ := start(t, `
+[recursion]
+enabled = true
+fallback = false
+root_hints = ["127.0.0.1"]
+
+[locality]
+enabled = true
+exits = ["exit-a 10.66.1.2 127.0.0.0/8", "hint-b ecs:45.67.89.0/24 192.0.2.0/24"]
+`)
+	l := s.Locality()
+	if len(l.Exits) != 2 || l.Exits[0].Subnet != "" || l.Exits[1].Subnet != "45.67.89.0/24" || l.Exits[1].Serves[0] != "192.0.2.0/24" {
+		t.Fatalf("%+v", l.Exits)
+	}
+	if info := s.PublicStatus(); !info.Locality || !info.LocalityHints || info.ClientSubnet {
+		t.Fatalf("public status: locality %v, hints %v, client subnet %v", info.Locality, info.LocalityHints, info.ClientSubnet)
+	}
+	_, _, _, metrics := s.Addrs()
+	hr, err := http.Get("http://" + metrics + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body bytes.Buffer
+	body.ReadFrom(hr.Body)
+	hr.Body.Close()
+	for _, want := range []string{`dnsnova_locality_hint_answers_total{exit="hint-b",result="used"} 0`, `dnsnova_locality_exit_up{exit="hint-b"} 1`} {
+		if !strings.Contains(body.String(), want) {
+			t.Errorf("metrics missing %q", want)
+		}
+	}
+	if strings.Contains(body.String(), `hint_answers_total{exit="exit-a"`) {
+		t.Error("a tunnel exit counted as a hint exit")
+	}
+}
+
 // A country table comes from the registries' files (here a local one), and
 // places clients by country; turned off, the table and counts are dropped.
 func TestLocalityCountries(t *testing.T) {

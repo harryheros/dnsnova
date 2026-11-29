@@ -195,6 +195,18 @@ func (s *Server) writeRecursionMetrics(w io.Writer) {
 		for _, e := range l.Exits {
 			fmt.Fprintf(w, "dnsnova_locality_exit_fallbacks_total{exit=%q} %d\n", e.Name, e.Fallbacks)
 		}
+		hints := false
+		for _, e := range l.Exits {
+			if e.Subnet == "" {
+				continue
+			}
+			if !hints {
+				fmt.Fprintf(w, "# HELP dnsnova_locality_hint_answers_total Answers to questions that carried a hint exit's network, by whether the name server used it (a client subnet scope above 0).\n# TYPE dnsnova_locality_hint_answers_total counter\n")
+				hints = true
+			}
+			fmt.Fprintf(w, "dnsnova_locality_hint_answers_total{exit=%q,result=\"used\"} %d\n", e.Name, e.SubnetUsed)
+			fmt.Fprintf(w, "dnsnova_locality_hint_answers_total{exit=%q,result=\"ignored\"} %d\n", e.Name, e.SubnetAnswers-e.SubnetUsed)
+		}
 		fmt.Fprintf(w, "# HELP dnsnova_locality_zones_varying Zones whose answers depend on where they are asked from.\n# TYPE dnsnova_locality_zones_varying gauge\ndnsnova_locality_zones_varying %d\n", l.ZonesVarying)
 		fmt.Fprintf(w, "# TYPE dnsnova_locality_forks_total counter\ndnsnova_locality_forks_total{kind=\"all\"} %d\ndnsnova_locality_forks_total{kind=\"limited\"} %d\n", l.Forks, l.ForksLimited)
 	}

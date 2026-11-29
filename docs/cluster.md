@@ -13,8 +13,9 @@ each one asks the primary whether the settings changed, applies them, and
 reports its health and configuration status to the primary. The primary needs no list of followers.
 
 What a follower takes from the primary: everything except the primary's own
-`[cluster]`, `[anycast]` and `[locality]` (each node's exits are its own
-tunnels, see [private locality](./private-locality.md)). What it keeps: every setting in its own file,
+`[cluster]`, `[anycast]` and `[locality]` (each node's exits are its own:
+its tunnels, and the places its clients are in; see
+[private locality](./private-locality.md)). What it keeps: every setting in its own file,
 which wins over the primary's. A follower's file is therefore short: the
 settings that differ from server to server, usually the addresses.
 

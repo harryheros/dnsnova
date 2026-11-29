@@ -217,6 +217,7 @@ async function boot() {
     [info.recursion ? "Source IP address sent to name servers" : "Source IP address sent to upstream resolvers", "Never", "ok"],
     ...(info.client_subnet ? [["EDNS Client Subnet", "One fixed network for all clients", "ok"]] : []),
     ...(info.locality ? [["Client location", "Used only on this server, to select your response", "ok"]] : []),
+    ...(info.locality_hints ? [["EDNS Client Subnet", "A fixed network for each client location, never your own", "ok"]] : []),
     ["Ads, tracking, telemetry", "None", "ok"],
   ];
   const privacy = dcard("s6", "Data retention and privacy", "shield",
@@ -225,7 +226,7 @@ async function boot() {
   const about = dcard("s6", "About this server", "code",
     h("p", { class: "small", style: { margin: 0 } }, info.recursion
       ? "Runs DNSNova, an open-source DNS resolver. It answers from its cache or resolves directly from authoritative name servers, which see this server\u2019s address, not yours." +
-        (info.locality ? " Location-dependent names are also resolved through exits near clients, so you get the response for your own location." : "")
+        (info.locality ? " Location-dependent names are also resolved as seen from clients\u2019 locations, so you get the response for your own location." : "")
       : "Runs DNSNova, an open-source DNS resolver. It answers from its cache or forwards to its upstream resolvers, which see this server\u2019s address, not yours."),
     h("p", { class: "small", style: { margin: 0 } }, "Live capture, archived query records, and dnstap export are configured separately; the table shows which are on."),
     h("p", { class: "small muted", style: { margin: 0 } }, "This page loads nothing from other sites. The check above sends one DNS query for a random name; only that name and the protocol are kept, for five minutes."),

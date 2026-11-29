@@ -4,6 +4,54 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.1.0 (2026-11-29)
+
+**Hint exits for private locality.** An exit can now be a network instead
+of a host: questions for names whose answers vary leave from the server
+itself, carrying a fixed network for the exit's place, so name servers
+that honor a client subnet answer as for that place, with no host and no
+tunnel to run. Nothing to change on upgrade.
+
+### Added
+
+- **Hint exits.** In `locality.exits`, `"name ecs:<network> clients..."`
+  is an exit without a host: its questions carry the network set for its
+  place as EDNS Client Subnet (RFC 7871). As with a tunnel exit, only
+  zones found to vary are asked through it, every hint network goes with
+  every such name whoever asked, and DNSSEC, the answers kept for each
+  place and the fallback to the server's own answer work as before. The
+  network must be on the internet, no narrower than /24 (IPv6: /56), and
+  never overlap a network clients are placed by: it represents a place,
+  never clients. Name servers that ignore a client subnet answer a hint
+  exit as they answer the server, so its clients get the server's own
+  answer; a tunnel exit still works with every name server. Tunnel and
+  hint exits can be mixed, up to 16 in all
+  ([docs/private-locality.md](./docs/private-locality.md#hint-exits)).
+- **How often a hint is honored.** The *Private locality* page shows each
+  exit's kind and, for a hint exit, its network and the share of answers
+  whose name server said it used it (a client subnet scope above 0 for the
+  network asked about). A trace through a hint exit shows its network.
+  API: `subnet`, `subnet_answers` and `subnet_used` for each exit in
+  `GET /locality`, and `privacy.locality_subnets` in `GET /status`;
+  metrics: `dnsnova_locality_hint_answers_total`.
+- **Stated on the status page.** With hint exits, the public status page
+  says that a fixed network for each client location is sent, never the
+  visitor's own (`locality_hints` in `/status.json`).
+
+### Changed
+
+- `ecs.address` now also refuses IPv6 networks outside global unicast
+  (2000::/3), as hint exits do: none of them is anyone's network on the
+  internet.
+
+### Fixed
+
+- **Listener addresses in Settings.** In *Settings › Addresses &
+  encryption*, the DoT, DoQ and DoH listener addresses are listed one per
+  line under the switch, across the row's full width. A long list (IPv6
+  addresses, several of them) no longer squeezes the description into a
+  narrow column or runs past the card's edge on a phone.
+
 ## 2.0.1 (2026-11-28)
 
 **Corrections from two reviews of 2.0.0.** The settings history,

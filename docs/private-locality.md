@@ -7,23 +7,31 @@ their content comes from far away: the name resolves quickly, the page loads
 slowly.
 
 EDNS Client Subnet fixes that by telling name servers each client's network.
-Private locality fixes it without telling them anything: DNSNova also asks
-from a few other places, called exits, and gives each client the answer that
-name servers give where the client is. It is off by default, and needs
-recursion (`recursion.enabled`).
+Private locality fixes it without telling them anything about clients:
+DNSNova also asks from a few other places, called exits, and gives each
+client the answer that name servers give where the client is. It is off by
+default, and needs recursion (`recursion.enabled`).
 
 ## How it works
 
-An exit is a small host somewhere else, reached through a tunnel. It runs no
-DNSNova and keeps nothing: it only passes questions from the server to name
-servers and their answers back. The server is still the only resolver.
+An exit is one of two kinds:
+
+- **A tunnel exit** is a small host somewhere else, reached through a
+  tunnel. It runs no DNSNova and keeps nothing: it only passes questions
+  from the server to name servers and their answers back.
+- **A hint exit** is no host at all: its questions leave from the server
+  itself, with a network that represents its place, set in the
+  configuration, as EDNS Client Subnet (see [Hint exits](#hint-exits)).
+
+Either way, the server is still the only resolver.
 
 ```
 clients ──► DNSNova ──────────────────────────────► name servers
                │  (from here: the root, top-level domains, DNSSEC keys,
                │   and every name whose answers do not vary)
                ├─► tunnel ─► exit-a ──────────────► name servers
-               └─► tunnel ─► exit-b ──────────────► name servers
+               ├─► tunnel ─► exit-b ──────────────► name servers
+               └─► from here, with hint-c's network ─► name servers
 ```
 
 1. **Learning which zones vary.** Now and then, a question just answered
@@ -51,14 +59,19 @@ done.
 
 - **A client's address, and the country or network it is in, only pick an
   answer inside the server.** They are never sent, and never written to
-  disk.
+  disk. A hint exit sends a network, but the one set for its place in the
+  configuration: the same for every question and every client, never one
+  taken from a client, and never one of the networks clients are placed
+  by (the configuration is refused).
 - **What is sent does not depend on who asked.** A name in a marked zone is
   asked from every place at once whenever any client needs it, and all of a
   name's answers expire together (with the first of them), so the next
   lookup is not set off by one place's answer running out. Name servers and
   exits see what they would without private locality: that the server
-  asked for a name. Over `fanout_qps`, names are asked from here alone,
-  never through the client's exit alone, which would tell where it is.
+  asked for a name (and, with hint exits, every hint network for every
+  such name, whoever asked). Over `fanout_qps`, names are asked from here
+  alone, never through the client's exit alone, which would tell where it
+  is.
 - **Off, nothing changes.** No exit is used and no country table is
   downloaded or loaded.
 
@@ -79,15 +92,18 @@ for everyone; looking a client up in it sends nothing anywhere.
 Compared with `ecs.address`, which sends one network for every client:
 that tells name servers the network, gives every client the same answer,
 and some name servers honor a client subnet only from resolvers they have
-an agreement with. Private locality sends no subnet and works with every
-name server; it costs one small host per place, and more questions for
-the names that vary. The two cannot be on together.
+an agreement with. Private locality with tunnel exits sends no subnet and
+works with every name server; it costs one small host per place, and more
+questions for the names that vary. Hint exits cost no host, and give each
+place its own answer, but only from name servers that honor a client
+subnet. The two settings cannot be on together.
 
-## Setting up an exit
+## Setting up a tunnel exit
 
-The exit is a host in the place whose clients it serves; a small virtual
-server is enough. The example uses WireGuard; any tunnel the system can
-route into works.
+A tunnel exit is a host in the place whose clients it serves; a small
+virtual server is enough. (A hint exit needs none of this: see
+[Hint exits](#hint-exits).) The example uses WireGuard; any tunnel the
+system can route into works.
 
 On the exit, forward the tunnel's DNS questions to the internet and nothing
 else. `fully-random` keeps the server's random source ports random after
@@ -160,6 +176,51 @@ each place got, and can ask every zone below the top-level domains through
 one exit (*Through an exit*). The *Private locality* page, under Status,
 shows the exits, the zones found to vary and the site placement report.
 
+## Hint exits
+
+A hint exit needs no host and no tunnel. Its questions leave from the
+server itself, carrying the network set for its place as EDNS Client
+Subnet (RFC 7871); name servers that honor it answer as for that place:
+
+```toml
+[locality]
+enabled = true
+exits = [
+  "exit-a 10.66.1.2 XA,XB",
+  "hint-c ecs:192.0.2.0/24 XC",
+]
+```
+
+`ecs:` and a network (an address stands for its /24, IPv6 its /56) take the
+place of the source addresses; the clients it serves follow as for any
+exit. (192.0.2.0/24 stands for a real network: documentation ranges like it
+are refused, as are private ones.)
+
+- **Which network.** One where most of the place's clients are: a /24
+  (IPv6: /56) of addresses an access provider there gives its subscribers,
+  not a data center's. It must be on the internet, no narrower than /24
+  (/56), and must not overlap a network any exit serves: it represents a
+  place, never clients.
+- **What it sends, and when.** Only questions that would go through an
+  exit carry it: names in zones found to vary, and the learning probes.
+  Every hint network goes with every such name, whoever asked. Questions
+  for the root, top-level domains, DS, DNSKEY, NS and SOA never carry one.
+- **When it is not enough.** Name servers that ignore a client subnet, or
+  honor one only from resolvers they have an agreement with, answer a hint
+  exit as they answer the server: its clients get the server's own answer,
+  as without private locality. Where that matters, a tunnel exit works
+  with every name server. A name server that rejects the option is asked
+  again without it.
+- **Checking it.** The *Private locality* page shows each hint exit's
+  network and how often it was honored: the share of answers whose name
+  server said it used the network (a client subnet scope above 0, for the
+  network asked about; in the metrics, `dnsnova_locality_hint_answers_total`).
+  *Trace a lookup › Through an exit* shows what a name resolves to with it.
+
+Tunnel and hint exits can be mixed, up to 16 in all. Zones are learned
+through either kind: a zone marked through a hint exit is one whose name
+servers answer differently for its network.
+
 ## Settings
 
 All in `[locality]`. Like `[cluster]`, the table is the node's own (its
@@ -173,7 +234,7 @@ server's answers, one network (`ecs.address`) and private locality. The
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns it on (needs recursion, not with `ecs.address`) |
-| `exits` | none | The exits, as above (up to 16) |
+| `exits` | none | The exits, tunnel or hint, as above (up to 16) |
 | `exit_timeout` | `800ms` | How long a client waits for its exit's answer |
 | `fanout_qps` | `200` | Names asked from every place, per second at most |
 | `relearn` | `168h` | How long a zone found not to vary stays so |
@@ -217,7 +278,8 @@ help most.
 
 With `measure_path` set (a secret path, like `ecs.client_path`), a DoH
 query to `https://your-server<measure_path>/<exit>` is resolved with every
-zone below the top-level domains asked through that exit. Its answers are
+zone below the top-level domains asked through that exit (for a hint exit:
+from here, with its network). Its answers are
 never cached or shared, and are neither filtered nor logged. It is for
 tools that measure how names resolve in a place, which public resolvers
 with a client subnet do only for name servers that honor one.
@@ -225,7 +287,8 @@ with a client subnet do only for name servers that honor one.
 ## Security
 
 - **What a compromised exit can do:** change the answers that pass through
-  it, for zones that vary, when they are not signed. Signed answers are
+  it, for zones that vary, when they are not signed. A hint exit has no
+  host: its questions and answers take the server's own path. Signed answers are
   validated as always, and DS and DNSKEY never pass through an exit, so an
   exit cannot change the chain of trust.
 - **Between the server and an exit,** the tunnel is encrypted. On the far
@@ -241,8 +304,8 @@ with a client subnet do only for name servers that honor one.
 ## Costs
 
 - **Questions:** each name in a zone that varies is asked from every place,
-  (exits + 1) times; the root, top-level domains and every other name as
-  before. Learning adds at most 20 probes a second, one per zone every 20
+  (exits + 1) times, hint exits included; the root, top-level domains and
+  every other name as before. Learning adds at most 20 probes a second, one per zone every 20
   seconds.
 - **Memory:** an answer per place for the names that vary, which have
   short lifetimes (often 20 seconds); a table of the zones seen, at most

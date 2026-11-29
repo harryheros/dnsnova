@@ -475,6 +475,13 @@ td.r, th.r { text-align: right; }
 .gfield textarea { min-height: 76px; max-width: none; }
 .gfield select, .gfield input { max-width: none; }
 .field.inline .ctl { flex: none; align-items: flex-end; }
+.field.below { flex-wrap: wrap; row-gap: 8px; }
+.field.below .text { flex-basis: 0; }
+.exitname { text-align: left; }
+.exitname .small { font-weight: 400; margin-top: 2px; }
+.listenaddrs { flex-basis: 100%; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.listenaddrs .addrlist { overflow-wrap: anywhere; line-height: 1.6; }
+.listenaddrs details textarea { margin-top: 6px; }
 .field .problem { color: var(--err); font-size: 12px; }
 .field.flash { animation: flash 1.6s ease-out; }
 .card.flash { animation: flashcard 1.6s ease-out; }

@@ -136,6 +136,9 @@ func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceR
 		// learns goes into the shared cache
 		t.view, t.pinned, t.private, out.Exit = ex.view, true, true, ex.name
 		t.trace.via = ex.name
+		if ex.ex.IsHint() { // its questions carry its network
+			out.Subnet = ex.ex.Hint.String()
+		}
 	}
 	r.netMu.RLock()
 	ans, err := r.resolve(ctx, t, name, qtype, cfg.DNSSEC)

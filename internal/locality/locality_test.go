@@ -59,6 +59,87 @@ func TestParseExits(t *testing.T) {
 	}
 }
 
+// TestParseHintExits: "ecs:" and a network make a hint exit, whose network
+// stands for a place: on the internet, no narrower than /24 (/56), and
+// never one of the networks clients are placed by.
+func TestParseHintExits(t *testing.T) {
+	exits, err := ParseExits([]string{
+		"exit-a 10.66.1.2 XA",
+		"hint-b ECS:45.67.89.0/24 XB",
+		"hint-c ecs:45.67.90.7 XC",
+		"hint-d ecs:2a00:1:2:3::1 XD 10.40.0.0/16",
+		"hint-e ecs:46.0.0.0/12 XE",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exits[0].IsHint() || len(exits[1].Local) != 0 || !exits[1].IsHint() {
+		t.Fatalf("%+v", exits[:2])
+	}
+	for i, want := range map[int]string{1: "45.67.89.0/24", 2: "45.67.90.0/24", 3: "2a00:1:2::/56", 4: "46.0.0.0/12"} {
+		if got := exits[i].Hint.String(); got != want {
+			t.Errorf("%s: %s, want %s", exits[i].Name, got, want)
+		}
+	}
+	if _, ok := exits[1].LocalFor(netip.MustParseAddr("192.0.2.1")); ok {
+		t.Error("a hint exit has a source address")
+	}
+	if got := strings.Join(exits[3].Countries, ",") + " " + exits[3].Networks[0].String(); got != "XD 10.40.0.0/16" {
+		t.Errorf("clients %s", got)
+	}
+	for _, bad := range [][]string{
+		{"h ecs:45.67.89.0/25 XA"},                             // narrower than /24
+		{"h ecs:2a00:1:2::/64 XA"},                             // narrower than /56
+		{"h ecs:45.0.0.0/7 XA"},                                // wider than /8
+		{"h ecs:10.1.2.0/24 XA"},                               // private
+		{"h ecs:100.64.1.0/24 XA"},                             // shared address space
+		{"h ecs:203.0.113.0/24 XA"},                            // documentation
+		{"h ecs:fd00:1::/48 XA"},                               // not global unicast
+		{"h ecs:2001:db8::/48 XA"},                             // documentation
+		{"h ecs:::ffff:45.67.89.0/120 XA"},                     // IPv4 written as IPv6
+		{"h ecs:45.67.89.0/24,45.67.90.0/24 XA"},               // one network
+		{"h ecs: XA"},                                          // none
+		{"h ecs:45.67.89.0/24"},                                // serves nobody
+		{"h ecs:45.67.89.0/24 XA", "i ecs:45.67.89.9 XB"},      // network twice
+		{"h ecs:45.67.89.0/24 45.67.89.128/25"},                // its own clients' network
+		{"h ecs:45.67.0.0/16 XA", "o 10.66.1.2 45.67.89.0/24"}, // another exit's clients
+		{"o 10.66.1.2 45.0.0.0/8", "h ecs:45.67.89.0/24 XA"},   // within clients' network
+	} {
+		if _, err := ParseExits(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
+
+func TestOnInternet(t *testing.T) {
+	for in, want := range map[string]bool{
+		"45.67.89.0/24": true, "2a00:1:2::/56": true, "46.0.0.0/8": true,
+		"10.0.0.0/8": false, "172.20.0.0/16": false, "192.168.1.0/24": false, "127.0.0.0/8": false,
+		"169.254.1.0/24": false, "100.64.0.0/16": false, "224.1.0.0/16": false, "240.0.0.0/8": false,
+		"192.0.2.0/24": false, "198.51.100.0/24": false, "203.0.113.0/24": false, "198.18.0.0/16": false,
+		"0.1.0.0/16": false, "8.0.0.0/6": false,
+		"fd00::/8": false, "fe80::/16": false, "ff02::/16": false, "64:ff9b::/96": false, "::/8": false,
+		"2001:db8::/32": false, "2001::/32": false, "3fff::/24": false, "2000::/2": false,
+	} {
+		if got := OnInternet(netip.MustParsePrefix(in)); got != want {
+			t.Errorf("%s: %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestSignatureNamesHints(t *testing.T) {
+	a, _ := ParseExits([]string{"exit-a 10.66.1.2 XA", "hint-b ecs:45.67.89.0/24 XB"})
+	b, _ := ParseExits([]string{"exit-a 10.66.1.2 XA", "hint-b ecs:45.67.90.0/24 XB"})
+	c, _ := ParseExits([]string{"exit-a 10.66.1.3 XA", "hint-b ecs:45.67.89.0/24 XB"})
+	sa, sb, sc := NewMapper(a).Signature(), NewMapper(b).Signature(), NewMapper(c).Signature()
+	if sa == sb {
+		t.Error("another network for a hint exit keeps the answers kept for its view")
+	}
+	if sa != sc {
+		t.Error("another source address for a tunnel exit drops its view's answers")
+	}
+}
+
 const registryFile = `2|apnic|20261124|3|19830613|20261123|+1000
 apnic|*|ipv4|*|2|summary
 apnic|*|ipv6|*|1|summary

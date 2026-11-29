@@ -985,6 +985,9 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 		if v, ok := ctx.Value(subnetKey{}).([]byte); ok { // ExchangeSubnet
 			ecs = v
 		}
+		if ex != nil && ex.hint != nil { // a hint exit: the network of its place
+			ecs = ex.hint
+		}
 	}
 	plain := in.plain(a, now)
 	noTCP := in.noTCP(a, now)
@@ -998,8 +1001,9 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 	}
 	// on a network that answers in the servers' place, nothing better
 	// than an impossible answer is coming
-	// (through an exit, the server's own network says nothing of its path)
-	intercepted := ex == nil && r.Intercepted()
+	// (through a tunnel exit, the server's own network says nothing of its
+	// path; a hint exit's questions take the server's)
+	intercepted := !ex.tunnel() && r.Intercepted()
 	cookies, badRetried := cfg.Cookies, false
 	for attempt := 0; attempt < 5; attempt++ {
 		opts, cc := ecs, []byte(nil)
@@ -1115,7 +1119,7 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 			}
 		}
 		if err != nil {
-			if why, ok := sawImpossible.Load().(string); ok && tcp && ctx.Err() == nil && ex != nil {
+			if why, ok := sawImpossible.Load().(string); ok && tcp && ctx.Err() == nil && ex.tunnel() {
 				// an exit's path answers in the servers' place: its clients get
 				// the server's own answers instead
 				ex.result(r, context.DeadlineExceeded, 0, now)
@@ -1157,7 +1161,7 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 				// not from the server at all: someone in between answers
 				// for it, over TCP too (or the answer would have been
 				// dropped above)
-				if ex != nil {
+				if ex.tunnel() {
 					ex.result(r, context.DeadlineExceeded, 0, now)
 					return nil, &rewritten{why: why}
 				}
@@ -1229,6 +1233,9 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 				edns = false
 				continue
 			}
+		}
+		if ecs != nil && ex != nil && ex.hint != nil {
+			ex.noteHint(msg.subnet)
 		}
 		return msg, nil
 	}
@@ -1443,13 +1450,13 @@ var udpBufs = sync.Pool{New: func() any { b := make([]byte, 65535); return &b }}
 func (r *Recursor) exchange(ctx context.Context, addr netip.AddrPort, q []byte, tcp bool) ([]byte, error) {
 	ex := exitOf(ctx)
 	if !tcp {
-		if ex != nil {
+		if ex.tunnel() {
 			return ex.socks.exchangeUDP(ctx, addr, q)
 		}
 		return r.socks.exchangeUDP(ctx, addr, q)
 	}
 	var d net.Dialer
-	if ex != nil {
+	if ex.tunnel() {
 		l, ok := ex.local(addr.Addr())
 		if !ok {
 			return nil, errNoFamily

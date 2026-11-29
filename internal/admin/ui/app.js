@@ -1972,6 +1972,15 @@ function ntaGuess(name) {
 
 // ---------- private locality ----------
 
+// exitKind says how an exit's queries leave: from its host (tunnel), or
+// from here with its network (hint), and how often name servers used it.
+function exitKind(e) {
+  if (!e.subnet) return h("div", { class: "small muted" }, "Tunnel");
+  const used = e.subnet_answers ? ` \u00b7 honored in ${fmt.pct(e.subnet_used / e.subnet_answers)}` : "";
+  return h("div", { class: "small muted", title: "Hint exit: queries leave from here with this network as EDNS Client Subnet. Honored: the share of responses whose name server said it used the network." },
+    "Hint ", h("span", { class: "mono" }, e.subnet), used);
+}
+
 // localityPage shows the exits, the zones whose answers vary by where they
 // are queried from, and the site placement report (counts by country, in memory).
 function localityPage(main) {
@@ -2001,14 +2010,14 @@ function localityPage(main) {
             h("thead", null, h("tr", null, ["State", "Exit", "Clients", "Round-trip time", "Queries", "Timeouts", "Local fallback", "Last response"].map((t, i) => h("th", { scope: "col", class: i >= 3 && i <= 6 ? "r" : "" }, t)))),
             h("tbody", null, l.exits.map((e) => h("tr", null,
               h("td", { "data-label": "State" }, h("span", { class: "state " + (e.up ? "ok" : "err") }, h("span", { class: "dot " + (e.up ? "ok" : "err") }), e.up ? "Answering" : "Not answering")),
-              h("td", { class: "mono head" }, e.name),
+              h("td", { class: "head" }, h("div", { class: "exitname" }, h("div", { class: "mono" }, e.name), exitKind(e))),
               h("td", { class: "small", "data-label": "Clients" }, (e.serves || []).join(", ")),
               h("td", { class: "r num", "data-label": "Round-trip time" }, e.rtt_ms ? fmt.ms(e.rtt_ms) + " ms" : "–"),
               h("td", { class: "r num", "data-label": "Queries" }, fmt.int(e.queries)),
               h("td", { class: "r num", "data-label": "Timeouts" }, fmt.int(e.timeouts)),
               h("td", { class: "r num", "data-label": "Local fallback" }, fmt.int(e.fallbacks)),
               h("td", { class: "muted", "data-label": "Last response" }, fmt.ago(e.last_ok))))))),
-          h("p", { class: "small muted" }, "Only queries for location-dependent zones are sent through an exit; the root, top-level domains, and DNSSEC keys are always queried from here. An exit that stops responding is taken out of service for a while, and its clients get this server's responses meanwhile.")),
+          h("p", { class: "small muted" }, "Only queries for location-dependent zones are sent through an exit. A tunnel exit sends them from its own host; a hint exit sends them from here with its configured network as EDNS Client Subnet: one network per location, the same for every client and every query, never a client\u2019s own. The root, top-level domains, and DNSSEC keys are always queried from here, without a subnet. An exit that stops responding is taken out of service for a while, and its clients get this server's responses meanwhile.")),
         h("section", { class: "card" }, h("h2", null, "Site placement report"),
           l.countries ? h("p", { class: "small muted", style: { marginTop: 0 } }, `Country table: ${fmt.int(l.countries.blocks)} address blocks from the registries, updated ${fmt.ago(l.countries.updated)}` + (l.countries.error ? ` · last update failed: ${l.countries.error}` : "")) : null,
           total ? h("div", { class: "tablewrap" }, h("table", { class: "stack" },
@@ -2038,18 +2047,18 @@ function localityOff(f) {
     ? [h("p", { style: { margin: 0 } }, exits, ". Ready to enable."), h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/settings/dns?focus=locality.enabled" }, "Enable private locality"))]
     : n
       ? [h("p", { style: { margin: 0 } }, exits, ". Requires recursive resolution: queries go to authoritative name servers, from here and through the exits."), h("div", { class: "row" }, h("a", { class: "btn primary", href: "#/settings/dns?focus=recursion.enabled" }, "Enable recursion"))]
-      : [h("p", { style: { margin: 0 } }, "Deploy one or more exits, lightweight relays near your clients, and list them under [locality] in the host configuration file. Then enable it under DNS & upstreams \u203a Answer location.", f.recursion ? "" : " Also requires recursive resolution."),
+      : [h("p", { style: { margin: 0 } }, "Set up one or more exits and list them under [locality] in the host configuration file: a tunnel exit is a lightweight relay near your clients; a hint exit needs no host, only a network that represents their location. Then enable it under DNS & upstreams \u203a Answer location.", f.recursion ? "" : " Also requires recursive resolution."),
         h("div", { class: "row" }, h("a", { class: "btn primary", href: docs, target: "_blank", rel: "noopener noreferrer" }, "Exit deployment guide"), h("a", { class: "btn", href: "#/settings/admin?focus=file" }, "Edit the configuration file"))];
   const rows = [
     ["Responses fit", "this server\u2019s location", "one configured network", "each client\u2019s location"],
-    ["Sent about clients", "nothing", "one fixed subnet for all", "nothing"],
+    ["Sent about clients", "nothing", "one fixed subnet for all", "nothing (hint exits: one fixed subnet per location)"],
     ["Distant clients", "served from near this server", "served from near that network", "served from near them"],
     ["Requires", "nothing", "a client subnet", "exits and recursive resolution"],
   ];
   return [
     h("section", { class: "card" }, h("h2", null, "Private locality is off"),
       h("p", { style: { margin: 0 } }, "CDNs serve each client from the copy nearest to where the query comes from. Resolved from here, distant clients are directed to copies near this server, not near them: slower video, downloads, and pages."),
-      h("p", { style: { margin: 0 } }, "Private locality also resolves location-dependent names through exits near the clients and gives each client the response for its own location. Unlike EDNS Client Subnet, nothing about clients is sent: no address, no subnet. The root, top-level domains, and DNSSEC keys are always queried from here."),
+      h("p", { style: { margin: 0 } }, "Private locality also resolves location-dependent names as seen from the clients\u2019 locations, through exits, and gives each client the response for its own location. Nothing about clients is sent: not their addresses, not their networks. The root, top-level domains, and DNSSEC keys are always queried from here."),
       f.ecs ? h("p", { class: "notice small", style: { margin: 0 } }, "EDNS Client Subnet is in use (", h("span", { class: "mono" }, f.ecs), "). The two are mutually exclusive; choose under ", h("a", { href: "#/settings/dns?focus=locality.enabled" }, "DNS & upstreams \u203a Answer location"), ".") : null,
       ...next),
     h("section", { class: "card" }, h("h2", null, "Answer location modes"),
@@ -3063,7 +3072,7 @@ function fieldRow(f, form, onchange) {
   const prob = h("div", { class: "problem", id: id + "-err" });
   // f.then may adjust other fields after this one changes
   const set = (v) => { form.val[f.key] = v; if (f.then) f.then(form.val); onchange(); };
-  let ctl, sync = () => {}, reset;
+  let ctl, below = null, sync = () => {}, reset;
   const v = form.val[f.key];
   switch (f.type) {
     case "bool": {
@@ -3074,7 +3083,7 @@ function fieldRow(f, form, onchange) {
     }
     case "listen": {
       const sw = h("button", { type: "button", class: "switch", role: "switch", id, "aria-label": f.label });
-      const addrs = h("div", { class: "small muted mono" });
+      const addrs = h("div", { class: "small muted mono addrlist" });
       const ta = h("textarea", { "aria-label": f.label + " addresses" });
       ta.value = v.join("\n");
       ta.addEventListener("input", () => set(lines(ta.value)));
@@ -3091,12 +3100,15 @@ function fieldRow(f, form, onchange) {
       sync = () => {
         const on = form.val[f.key].length > 0;
         sw.setAttribute("aria-checked", String(on));
-        addrs.textContent = on ? form.val[f.key].join(", ") : "off";
+        addrs.replaceChildren(...form.val[f.key].map((a) => h("div", null, a)));
+        addrs.hidden = !on;
         if (document.activeElement !== ta) ta.value = form.val[f.key].join("\n");
       };
       reset = sync;
-      ctl = h("div", { style: { display: "flex", flexDirection: "column", gap: "6px", alignItems: "flex-end", width: "100%" } }, sw, addrs,
-        h("details", { style: { width: "100%", textAlign: "right" } }, h("summary", null, "Addresses"), ta));
+      // the switch beside the label; the addresses, one to a line, under
+      // both with the row's whole width (IPv6 addresses are long)
+      ctl = sw;
+      below = h("div", { class: "listenaddrs" }, addrs, h("details", null, h("summary", null, "Addresses"), ta), prob);
       break;
     }
     case "select": {
@@ -3165,7 +3177,7 @@ function fieldRow(f, form, onchange) {
       ctl = h("div", { class: "wopts", role: "radiogroup", id, "aria-label": f.label },
         choice("off", "This server\u2019s location", "Default. Nothing about clients is sent. Best when clients are near this server."),
         choice("network", "One subnet for all clients (EDNS Client Subnet)", "Authoritative name servers answer as for a network you choose, such as where most clients are. Client IP addresses are never sent."),
-        choice("private", "Each client\u2019s location (private locality)", "Location-dependent names are also resolved through exits near the clients, and each client gets the response for its own location. No client address or subnet is sent.", privNote));
+        choice("private", "Each client\u2019s location (private locality)", "Location-dependent names are also resolved as seen from the clients\u2019 locations, through exits, and each client gets the response for its own location. No client\u2019s address or network is sent.", privNote));
       sync = () => {
         const mode = whereMode(form.val);
         for (const [m, r] of Object.entries(radios)) r.checked = m === mode;
@@ -3173,7 +3185,7 @@ function fieldRow(f, form, onchange) {
         radios.private.disabled = mode !== "private" && (noRec || !exits.length);
         const names = exits.map((x) => x.split(/\s+/)[0]).join(", ");
         const howto = h("a", { href: PROJECT + "/blob/main/docs/private-locality.md", target: "_blank", rel: "noopener noreferrer" }, "how to set them up");
-        if (!exits.length) fill(privNote, "Requires exits, lightweight relays near your clients configured in the host configuration file (", howto, ").", noRec ? " Also requires recursive resolution." : "");
+        if (!exits.length) fill(privNote, "Requires exits, configured in the host configuration file: relays near your clients, or networks that represent their locations (", howto, ").", noRec ? " Also requires recursive resolution." : "");
         else if (noRec) fill(privNote, `${exits.length} exit${exits.length === 1 ? "" : "s"} configured (${names}). Requires recursive resolution.`);
         else fill(privNote, `${exits.length} exit${exits.length === 1 ? "" : "s"}: ${names}. `, h("a", { href: "#/locality" }, mode === "private" ? "View exit status" : "About private locality"), ".");
       };
@@ -3203,9 +3215,11 @@ function fieldRow(f, form, onchange) {
   const inline = f.type === "bool" || f.type === "listen";
   const wide = f.type === "groups" || f.type === "where";
   const labelEl = ["bool", "listen", "where", "info"].includes(f.type) ? h("span", { class: "label", id: id + "-l" }, f.label) : h("label", { for: id }, f.label);
-  const el = h("div", { class: "field" + (inline ? " inline" : "") + (wide ? " wide" : ""), "data-key": f.key },
-    h("div", { class: "text" }, labelEl, h("div", { class: "help", id: id + "-h" }, f.help)),
-    h("div", { class: "ctl" }, ctl, prob));
+  // a switch keeps its column narrow: its problem goes under the help
+  // (listeners: under the addresses)
+  const el = h("div", { class: "field" + (inline ? " inline" : "") + (wide ? " wide" : "") + (below ? " below" : ""), "data-key": f.key },
+    h("div", { class: "text" }, labelEl, h("div", { class: "help", id: id + "-h" }, f.help), f.type === "bool" ? prob : null),
+    h("div", { class: "ctl" }, ctl, inline ? null : prob), below);
   // the control described by the help and the problem ("where": the group)
   const target = ctl.matches?.("input,select,textarea,button,[role=radiogroup]") ? ctl : ctl.querySelector("button") || ctl.querySelector("select") || ctl;
   target.setAttribute("aria-describedby", id + "-h " + id + "-err");

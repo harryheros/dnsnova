@@ -28,8 +28,12 @@ measure_path = "/exit-k3v9q2m8x7w4r1t6y5u0p2z8"
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !c.Locality.Enabled || len(c.LocalityExits()) != 2 || c.Locality.FanoutQPS != 50 {
+	if !c.Locality.Enabled || len(c.LocalityExits()) != 2 || c.Locality.FanoutQPS != 50 || len(c.LocalityHints()) != 0 {
 		t.Fatalf("%+v", c.Locality)
+	}
+	h, _, _, err := Load([]byte(base + "[locality]\nenabled = true\nexits = [\"exit-a 10.66.1.2 XA\", \"hint-b ecs:45.67.89.0/24 XB\"]\n"))
+	if err != nil || strings.Join(h.LocalityHints(), ",") != "45.67.89.0/24" {
+		t.Fatalf("hint exit: %v %v", h.LocalityHints(), err)
 	}
 	d, _, _, err := Load([]byte(base))
 	if err != nil || d.Locality.Enabled || d.Locality.ExitTimeout.String() != "800ms" || d.Locality.FanoutQPS != 200 || d.Locality.Relearn.Hours() != 168 {
@@ -40,6 +44,8 @@ measure_path = "/exit-k3v9q2m8x7w4r1t6y5u0p2z8"
 		"with ecs":     {base + "[ecs]\naddress = \"203.0.113.0/24\"\n[locality]\nenabled = true\nexits = [\"a 10.66.1.2 XA\"]\n", "choose one"},
 		"no exit":      {base + "[locality]\nenabled = true\n", "at least one exit"},
 		"bad exit":     {base + "[locality]\nexits = [\"a 10.66.1.2\"]\n", "locality.exits"},
+		"bad hint":     {base + "[locality]\nexits = [\"a ecs:10.1.2.0/24 XA\"]\n", "must be on the internet"},
+		"client hint":  {base + "[locality]\nexits = [\"a ecs:45.67.89.0/24 45.67.89.0/25\"]\n", "never for clients"},
 		"slow timeout": {base + "[locality]\nexit_timeout = \"30s\"\n", "locality.exit_timeout"},
 		"short path":   {base + "[locality]\nmeasure_path = \"/x\"\n", "locality.measure_path"},
 		"nested path":  {base + "[locality]\nmeasure_path = \"/exit/k3v9q2m8x7w4r1t6y5u0p2z8\"\n", "locality.measure_path"},

@@ -44,6 +44,11 @@ type PublicInfo struct {
 	// ClientSubnet: one fixed network is sent to name servers as EDNS Client
 	// Subnet (ecs.address), the same for every client, never theirs.
 	ClientSubnet bool `json:"client_subnet,omitempty"`
+	// LocalityHints: private locality has hint exits, whose fixed networks
+	// (one for each place, set in the configuration) are sent as EDNS
+	// Client Subnet for names whose answers vary: every one of them for
+	// every such name, whoever asked, and never a visitor's own.
+	LocalityHints bool `json:"locality_hints,omitempty"`
 	// Filtered lists the addresses of the filtered service, when it is on.
 	Filtered *Filtered `json:"filtered,omitempty"`
 }
