@@ -43,7 +43,8 @@ clients ──► DNSNova ──────────────────
    the rest of its chain is resolved from here and through every exit at
    once, whoever needs it. Each place keeps its own answers and its own
    delegations: some content networks also delegate to name servers near
-   whoever asks.
+   whoever asks (a delegation kept from before the zone was marked is the
+   server's, and no exit uses it).
 3. **Each client gets its own place's answer.** A client is placed by the
    network or country its address is in. A client no exit serves gets the
    server's own answer, as without private locality.

@@ -114,7 +114,8 @@ func (r *Recursor) closestDeleg(ctx context.Context, t *task, qname string, qtyp
 	}
 	now := r.now()
 	view := -1
-	if r.loc.Load() != nil && t.view >= 0 {
+	lc := r.loc.Load()
+	if lc != nil && t.view >= 0 {
 		view = t.view // its own delegations first (private locality)
 	}
 	for name != "" {
@@ -123,7 +124,11 @@ func (r *Recursor) closestDeleg(ctx context.Context, t *task, qname string, qtyp
 				return d
 			}
 		}
-		if d, exp, ok := r.delegs.get(name); ok && now.Before(exp) {
+		// a view takes no shared delegation that a zone whose answers vary
+		// gave: kept before the zone was found to vary, it is the server's
+		// (content networks delegate to name servers near whoever asks).
+		// The zone above is asked instead, for the view's own.
+		if d, exp, ok := r.delegs.get(name); ok && now.Before(exp) && (view < 0 || !lc.zones.marked(parent(name))) {
 			return d
 		}
 		name = parent(name)

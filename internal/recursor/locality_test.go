@@ -235,7 +235,9 @@ func TestLocalityLearnsAndAnswersPerView(t *testing.T) {
 			lc.zones.mu.RLock()
 			defer lc.zones.mu.RUnlock()
 			st := lc.zones.m[dotted("cdn.net")]
-			return st != nil && st.run == i+1
+			// (at least: once the zone is marked, the rest of the same
+			// lookup may already ask from every place, and count too)
+			return st != nil && st.run >= i+1
 		})
 		advance(probeEvery + time.Second) // the answer (TTL 20) expires too
 	}
@@ -319,7 +321,9 @@ func TestLocalityTwoTierDelegation(t *testing.T) {
 			lc.zones.mu.RLock()
 			defer lc.zones.mu.RUnlock()
 			st := lc.zones.m[dotted("two.net")]
-			return st != nil && st.run == i+1
+			// (at least: once the zone is marked, the rest of the same
+			// lookup may already ask from every place, and count too)
+			return st != nil && st.run >= i+1
 		})
 		mu.Lock()
 		clock = clock.Add(probeEvery + time.Second)
@@ -342,6 +346,42 @@ func TestLocalityTwoTierDelegation(t *testing.T) {
 	}
 	if _, _, ok := r.delegs.get(dotted("x.two.net")); ok {
 		t.Fatal("a delegation that depends on where it was asked went into the shared ones")
+	}
+}
+
+// TestLocalityDelegationKeptBeforeMarking: two.net's delegation to the name
+// servers near the server, kept as shared while two.net was not yet known
+// to vary, is the server's. The exits' views do not take it: they would get
+// the server's answers through it until it expired (hours, for name server
+// records), agree with the server's, and clear two.net for a day.
+func TestLocalityDelegationKeptBeforeMarking(t *testing.T) {
+	g := locNet()
+	r := newGeo(t, g, nil)
+	clock := time.Now()
+	var mu sync.Mutex
+	r.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	lc := r.loc.Load()
+	askView(t, r, 0, "two.example.com", nil)
+	if _, _, ok := r.delegs.get(dotted("x.two.net")); !ok {
+		t.Fatal("setup: x.two.net's delegation not kept as shared")
+	}
+	mark(r, "two.net")
+	for round := range zoneAgree + 1 {
+		mu.Lock()
+		clock = clock.Add(21 * time.Second) // the answers (TTL 20) expire; the delegation (4000) does not
+		mu.Unlock()
+		for view, want := range []string{"198.51.100.10", "203.0.113.10", "198.18.0.10"} {
+			if got := askView(t, r, view, "two.example.com", nil); !slices.Equal(got, []string{want}) {
+				t.Fatalf("round %d, view %d: %v, want %s", round, view, got, want)
+			}
+		}
+		waitFor(t, "the fork", func() bool { lc.mu.Lock(); defer lc.mu.Unlock(); return len(lc.runs) == 0 })
+	}
+	if !lc.zones.marked(dotted("x.two.net")) {
+		t.Fatal("two.net cleared")
+	}
+	if _, _, ok := r.vdelegs.get(vkey(dotted("x.two.net"), 1)); !ok {
+		t.Error("exit-a has no delegation of its own to x.two.net")
 	}
 }
 

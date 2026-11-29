@@ -160,7 +160,9 @@ func TestHintExitLearns(t *testing.T) {
 				lc.zones.mu.RLock()
 				defer lc.zones.mu.RUnlock()
 				st := lc.zones.m[dotted("cdn.net")]
-				return st != nil && (st.run == i+1 || st.run == -(i+1))
+				// (at least: once the zone is marked, the rest of the same
+				// lookup may already ask from every place, and count too)
+				return st != nil && (st.run >= i+1 || st.run <= -(i+1))
 			})
 			mu.Lock()
 			clock = clock.Add(probeEvery + time.Second)

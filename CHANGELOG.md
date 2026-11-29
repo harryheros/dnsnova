@@ -46,6 +46,13 @@ tunnel to run. Nothing to change on upgrade.
 
 ### Fixed
 
+- **Private locality and content networks with two tiers of name
+  servers.** Once a zone was found to vary, a delegation its name servers
+  had given before (to name servers near this server) was still used for
+  the exits until it expired, often hours later. Their clients got this
+  server's answers, and the matching answers could clear the zone and keep
+  it from being learned again for a day. Each place now asks the zone for
+  its own delegation. (Since 1.9.0.)
 - **Listener addresses in Settings.** In *Settings › Addresses &
   encryption*, the DoT, DoQ and DoH listener addresses are listed one per
   line under the switch, across the row's full width. A long list (IPv6
