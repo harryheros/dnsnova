@@ -6,9 +6,10 @@
 # Installs or upgrades dnsnova, or removes it (--uninstall). With no options
 # it asks nothing: it installs dnsnova for the internet, starts the web
 # interface on port 7000 of this server only (reach it through an SSH tunnel)
-# and prints how to open it; everything else is set up in the browser. With
-# --lan it installs for a home or office network instead, and the web
-# interface opens directly from that network. Run with
+# and prints how to open it; everything else is set up in the browser. For a
+# home or office network (--lan, or by itself when this server has only
+# private IPv4 addresses and is not a cloud server), the web interface opens
+# directly from that network instead. Run with
 # --help for the options that configure everything here instead.
 # Run by sh (curl ... | sh): fetch the script again and run it with bash.
 if [ -z "${BASH_VERSION:-}" ]; then
@@ -60,7 +61,9 @@ Usage: install.sh [options]
 
 With no options: install a server for the internet, start the web
 interface on port 7000 of this server only and print how to open it through
-an SSH tunnel. Choose addresses, upstreams and everything else in the browser.
+an SSH tunnel; or, when this server has only private IPv4 addresses and is
+not a cloud server, as with --lan. Choose addresses, upstreams and
+everything else in the browser.
 
   --lan                   install for a home or office network: DNS answers private
                           networks only, and the web interface opens directly from
@@ -94,8 +97,9 @@ Configure here instead of in the browser (for scripts):
                           the internet); public = also from other machines: from the
                           allowed private networks directly in private mode (the
                           default with --lan), otherwise over HTTPS only, once a
-                          certificate exists; off = not at all
-  --yes                   accepted for compatibility (the installer asks nothing)
+                          certificate exists; off = not at all. Given, the server
+                          is never taken for a home or office one by itself
+  --yes                  accepted for compatibility (the installer asks nothing)
   --force                 continue even if another program uses port 53
 
 Remove:
@@ -339,6 +343,63 @@ primary_ip() {
 # wizard's "My network"): private, shared (CGNAT, VPNs such as Tailscale)
 # and unique local IPv6 addresses, none of them routed on the internet.
 LAN_NETS=(10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7)
+
+# private_v4: this host's IPv4 addresses are all private (RFC 1918), and
+# there is one: a machine on a home or office network, or a cloud server
+# behind NAT. Its IPv6 addresses do not tell: at home they are often global,
+# with the router keeping the internet out. (Shared addresses, 100.64.0.0/10,
+# may be a provider's network shared with others: not taken for a home.)
+private_v4() {
+    local a n=0
+    while read -r a; do
+        case "$a" in
+            *:*) ;;
+            10.*|192.168.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*) n=$((n + 1)) ;;
+            *) return 1 ;;
+        esac
+    done < <(public_addrs)
+    [ "$n" -gt 0 ]
+}
+
+# METADATA is where a cloud tells its servers about themselves (tests: a
+# stand-in).
+METADATA="${DNSNOVA_METADATA_URL:-http://169.254.169.254/}"
+
+# cloud_server prints what shows this host to be a cloud server, or
+# nothing: the maker its firmware names, or a metadata service answering at
+# METADATA (any answer, even a refusal: on a home or office network
+# nothing answers there; the wait is at most two seconds).
+cloud_server() {
+    local f v
+    for f in sys_vendor product_name chassis_asset_tag; do
+        [ -r "$ROOT/sys/class/dmi/id/$f" ] || continue
+        v="$(tr -d '\0' < "$ROOT/sys/class/dmi/id/$f")"
+        case "$v" in
+            # (the last: the asset tag of every Azure virtual machine)
+            *"Amazon EC2"*|*"Google Compute Engine"*|*OracleCloud*|*"Alibaba Cloud"*|*"Tencent Cloud"*|*OpenStack*|*DigitalOcean*|*Hetzner*|*Vultr*|*Linode*|*Akamai*|*Scaleway*|*OVH*|7783-7084-3265-9085-8269-3286-77)
+                echo "$v"; return ;;
+        esac
+    done
+    local answered=0 rc=0
+    if [ "$DL" = curl ]; then
+        if [ "$(curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --connect-timeout 1 -m 2 "$METADATA" 2>/dev/null)" != 000 ]; then answered=1; fi
+    else
+        wget -q --no-proxy -T 2 -t 1 -O /dev/null "$METADATA" 2>/dev/null || rc=$?
+        if [ "$rc" -eq 0 ] || [ "$rc" -eq 8 ]; then answered=1; fi # (8: an error page is an answer)
+    fi
+    if [ "$answered" -eq 1 ]; then echo "a cloud metadata service answers"; fi
+}
+
+# auto_lan installs for a home or office network, as --lan does, when no
+# option says otherwise (--lan, --admin) and this host can only be on one:
+# private IPv4 addresses only, and nothing of a cloud server. CLOUD: what
+# showed a cloud server instead.
+AUTO_LAN=0 CLOUD=""
+auto_lan() {
+    { [ "$LAN" -eq 0 ] && [ -z "$ADMIN" ] && private_v4; } || return 0
+    CLOUD="$(cloud_server)"
+    [ -n "$CLOUD" ] || LAN=1 AUTO_LAN=1
+}
 
 # simple: no DNS options given, so DNS is set up in the browser
 simple() {
@@ -739,6 +800,7 @@ fresh_install() {
     preflight
     download
     if simple; then
+        auto_lan
         metrics_port
         configure_simple
         if [ "$ADMIN" = local ]; then check_ports "127.0.0.1:$ADMIN_PORT"; else check_ports ":$ADMIN_PORT"; fi
@@ -918,9 +980,18 @@ summary_simple() {
     echo
     echo "${B}DNSNova is installed and running.${N}"
     if [ "$LAN" -eq 1 ] && [ "$ADMIN" = public ]; then
+        if [ "$AUTO_LAN" -eq 1 ]; then
+            echo "This server's IPv4 addresses are all private and it is not a cloud server: it is"
+            echo "set up for a home or office network (as with --lan)."
+        fi
         echo "Open one of these addresses from a device on your network and follow the setup wizard:"
         { lan_urls; echo "http://127.0.0.1:$ADMIN_PORT"; } | sed 's/^/  /'
         firewall_hint "$ADMIN_PORT" "" || echo "If a firewall is on, open TCP port $ADMIN_PORT to your network."
+        if [ "$AUTO_LAN" -eq 1 ]; then
+            echo "Not on that network (a cloud server behind NAT)? Through an SSH tunnel:"
+            echo "  $(tunnel_hint)"
+            echo "then open http://127.0.0.1:$ADMIN_PORT/ and choose \"Anyone on the internet\" in the wizard."
+        fi
     else
         echo "The admin interface is available locally over HTTP until HTTPS is configured."
         echo "To open it from your computer, start an SSH tunnel:"
@@ -930,7 +1001,9 @@ summary_simple() {
             echo "Once a domain is set up there, other machines can also open it over HTTPS on"
             echo "port $ADMIN_PORT (open TCP $ADMIN_PORT in the firewall)."
         fi
-        if [ "$LAN" -eq 0 ] && [ -n "$(lan_urls)" ] && [ "$(public_addrs | sort -u | wc -l)" -eq "$(lan_urls | wc -l)" ]; then
+        if [ -n "$CLOUD" ]; then
+            echo "(Set up for the internet: this is a cloud server, $CLOUD.)"
+        elif [ "$LAN" -eq 0 ] && [ -n "$(lan_urls)" ] && [ "$(public_addrs | sort -u | wc -l)" -eq "$(lan_urls | wc -l)" ]; then
             echo
             echo "This server has only private addresses: a cloud server behind NAT (as on AWS"
             echo "or Google Cloud; then keep this install), or a machine on a home or office"

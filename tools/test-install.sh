@@ -74,8 +74,11 @@ machine() {
 udp53() { printf 'UNCONN 0 0 %s 0.0.0.0:* users:(("%s",pid=1,fd=3))\n' "$2" "$1" >> "$M/ss-u-53"; }
 
 run() { # run ARGS...: the installer on machine $M into root $R
+    # (a cloud's metadata service: none, unless the machine has one)
+    local meta="http://127.0.0.1:1/"
+    [ -f "$M/metadata" ] && meta="http://127.0.0.1:$PORT/"
     PATH="$W/bin:$PATH" DNSNOVA_ROOT="$R" DNSNOVA_SKIP_SYSTEMD=1 DNSNOVA_TEST_SANDBOX="${SANDBOX:-ok}" \
-        DNSNOVA_RELEASE_URL="http://127.0.0.1:$PORT" bash "$INSTALL" "$@" > "$W/out.txt" 2>&1
+        DNSNOVA_RELEASE_URL="http://127.0.0.1:$PORT" DNSNOVA_METADATA_URL="$meta" bash "$INSTALL" "$@" > "$W/out.txt" 2>&1
 }
 conf() { cat "$R/etc/dnsnova/dnsnova.toml"; }
 has() { grep -q -- "$1" "$2"; }
@@ -178,12 +181,54 @@ machine ufw; touch "$M/ufw"
 run --upstream 1.1.1.1; rc=$?
 check "ufw on: exact commands" bash -c "grep -q 'ufw allow 53/udp' '$W/out.txt' && grep -q 'ufw allow 53/tcp' '$W/out.txt'"
 
-# 11. Only private addresses (a cloud server behind NAT, or a home server):
-#     the hint does not take a cloud server for a home one.
-machine nat
-printf '2: ens5    inet 172.31.5.9/20 scope global ens5\\ x\n' > "$M/addr4"; echo 172.31.5.9 > "$M/src4"
+# 11. Only private IPv4 addresses: a machine on a home or office network,
+#     set up as with --lan, unless it is a cloud server behind NAT (its
+#     firmware names the cloud, or a metadata service answers).
+private_only() { # private_only ADDR: the machine's only IPv4 address
+    printf '2: eth0    inet %s/24 scope global eth0\\ x\n' "$1" > "$M/addr4"; echo "$1" > "$M/src4"
+}
+dmi() { mkdir -p "$R/sys/class/dmi/id"; printf '%s\n' "$2" > "$R/sys/class/dmi/id/$1"; }
+
+machine home; private_only 192.168.1.20
+printf '2: eth0    inet6 2001:db8:5::20/64 scope global dynamic mngtmpaddr\\ x\n' > "$M/addr6" # (the ISP's)
+dmi sys_vendor "Raspberry Pi Foundation"
 run; rc=$?
-check "private addresses only: the hint names cloud servers too" has "a cloud server behind NAT" "$W/out.txt"
+check "home network: installs" test $rc -eq 0
+check "  set up as with --lan" bash -c "grep -q '^mode = \"private\"' '$R/etc/dnsnova/dnsnova.toml' && grep -q '^listen = \":7000\"' '$R/etc/dnsnova/dnsnova.toml'"
+check "  the wizard's address on that network" has "  http://192.168.1.20:7000" "$W/out.txt"
+check "  says why" has "IPv4 addresses are all private" "$W/out.txt"
+check "  and the way in from elsewhere" has "ssh -L 7000:127.0.0.1:7000" "$W/out.txt"
+
+machine aws; private_only 172.31.5.9; dmi sys_vendor "Amazon EC2"
+run; rc=$?
+check "cloud server named by its firmware: for the internet" \
+    bash -c "[ $rc -eq 0 ] && grep -q '^listen = \"127.0.0.1:7000\"' '$R/etc/dnsnova/dnsnova.toml' && grep -q '^mode = \"public\"' '$R/etc/dnsnova/dnsnova.toml'"
+check "  says so" has "this is a cloud server, Amazon EC2" "$W/out.txt"
+check "  through an SSH tunnel" has "ssh -L 7000:127.0.0.1:7000" "$W/out.txt"
+
+machine azure; private_only 10.0.0.4; dmi sys_vendor "Microsoft Corporation"; dmi chassis_asset_tag 7783-7084-3265-9085-8269-3286-77
+run
+check "cloud server by its asset tag: for the internet" has '^listen = "127.0.0.1:7000"' "$R/etc/dnsnova/dnsnova.toml"
+
+machine vm; private_only 10.128.0.5; touch "$M/metadata"
+run
+check "cloud server by its metadata service: for the internet" has '^listen = "127.0.0.1:7000"' "$R/etc/dnsnova/dnsnova.toml"
+check "  says so" has "a cloud metadata service answers" "$W/out.txt"
+
+machine home-local; private_only 192.168.1.21
+run --admin local
+check "home network with --admin local: kept on this server" \
+    bash -c "grep -q '^listen = \"127.0.0.1:7000\"' '$R/etc/dnsnova/dnsnova.toml' && grep -q '^mode = \"public\"' '$R/etc/dnsnova/dnsnova.toml'"
+check "  the hint names --lan" has "reinstall with --lan" "$W/out.txt"
+
+machine shared; private_only 100.70.1.2
+run
+check "shared addresses (100.64.0.0/10) only: not taken for a home" has '^listen = "127.0.0.1:7000"' "$R/etc/dnsnova/dnsnova.toml"
+check "  the hint names cloud servers too" has "a cloud server behind NAT" "$W/out.txt"
+
+machine both; printf '2: eth0    inet 192.168.1.22/24 scope global eth0\\ x\n' >> "$M/addr4"
+run
+check "a public IPv4 address too: for the internet" has '^listen = "127.0.0.1:7000"' "$R/etc/dnsnova/dnsnova.toml"
 
 echo
 echo "$PASS passed, $FAIL failed"

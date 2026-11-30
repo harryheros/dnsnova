@@ -26,8 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/harryheros/dnsnova/main/install.sh 
 
 Run it as root; from another account it uses sudo if there is one. Options go after `sh -s --`, as in `| sh -s -- --lan`: written straight after `sh`, they are taken by the shell, which refuses them before the installer runs. The installer prints where to open the setup wizard:
 
-- **Home or office**: add `--lan` (`| sh -s -- --lan`). DNS answers your private networks only, and the wizard opens directly from them at `http://<server>:7000`.
-- **Internet**: until it has a certificate, the web interface opens only on the server itself. Reach it with `ssh -L 7000:127.0.0.1:7000 root@<server>`, then `http://127.0.0.1:7000`.
+- **Home or office**: DNS answers your private networks only, and the wizard opens directly from them at `http://<server>:7000`. The installer sets this up by itself when the server has only private IPv4 addresses and is not a cloud server; on a server that also has a public IPv4 address, add `--lan` (`| sh -s -- --lan`).
+- **Internet**: until it has a certificate, the web interface opens only on the server itself. Reach it with `ssh -L 7000:127.0.0.1:7000 root@<server>`, then `http://127.0.0.1:7000`. A cloud server behind NAT, with only private addresses, is recognized as one; `--admin local` keeps any server this way.
 
 The setup wizard creates an administrator account and guides you through access, resolution, encrypted DNS, and filtering, then verifies what is running and displays the settings for your router or devices. Setup resumes where it was left after a reload or a new sign-in. Every choice is also a command-line option: `install.sh --help`.
 
