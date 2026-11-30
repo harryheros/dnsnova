@@ -1596,7 +1596,16 @@ function capabilitiesCard(st, open) {
       h("h3", null, title),
       h("ul", null, items.map(([ic, name, cls, text, href]) => h("li", null,
         h("a", { href }, line(ic, 16), h("span", { class: "cname" }, name),
-          h("span", { class: "cstate " + cls }, h("span", { class: "dot " + cls }), text)))))))));
+          h("span", { class: "cstate " + cls }, capParts(text, cls))))))))));
+}
+
+// capParts: a capability's state in parts that each keep together ("serve
+// stale", "DNS Cookies"), the state wrapping between them where it lacks
+// room. The dot goes with the first, the separator with the one before it.
+function capParts(text, cls) {
+  const parts = text.split(" · ");
+  return parts.map((p, i) => [i ? " " : null, h("span", { class: "cpart" },
+    i ? null : h("span", { class: "dot " + cls }), p, i < parts.length - 1 ? " ·" : null)]);
 }
 
 // with recursion, the upstream card shows resolution instead

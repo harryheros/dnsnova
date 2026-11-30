@@ -159,7 +159,11 @@ color. No glow on icons. Icons never replace a label.
   6. Capabilities (`s12`): grouped as resolution & routing, network &
      reliability, and security & governance; each states what is actually
      running ("Private locality · 3 exits", "Anycast · Announced") and
-     links to its page or setting. No on/off tallies.
+     links to its page or setting. No on/off tallies. The groups take as
+     many columns as fit at 300 px each; a name is never cut short: a
+     state that does not fit beside it goes below it, and wraps between
+     its parts ("Prefetch · persistent · serve stale") only where even
+     that is too narrow.
   A refresh that fails keeps the last figures and says from when, rather
   than a state that is no longer known.
   Below 1360 px figures go two per row and the chart and flow stack; below

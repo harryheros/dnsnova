@@ -427,19 +427,23 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .nodechip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); }
 a.nodechip { text-decoration: none; }
 a.nodechip:hover { border-color: var(--border-strong); color: var(--text); }
-/* the overview's Capabilities: what runs, grouped, each with its state */
-.caps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 28px; }
+/* the overview's Capabilities: what runs, grouped, each with its state. As
+   many columns as fit at 300px or more each; in a row the name is never cut:
+   the state goes below it when it does not fit beside it, and wraps between
+   its parts (each a .cpart) only where even that row is too narrow. */
+.caps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px 28px; }
 .caps h3 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .caps ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .caps li + li { border-top: 1px solid var(--hairline, var(--border)); }
-.caps a { display: flex; align-items: center; gap: 10px; padding: 9px 2px; color: var(--text); text-decoration: none; font-size: 13.5px; }
+.caps a { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 9px 2px; color: var(--text); text-decoration: none; font-size: 13.5px; }
 .caps a:hover .cname { color: var(--accent); }
-.caps a > .ic { color: var(--muted); flex: none; }
-.caps .cname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.caps .cstate { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); text-align: right; white-space: nowrap; }
+.caps a > .ic { color: var(--muted); flex: none; align-self: flex-start; margin-top: 2px; }
+.caps .cname { flex: none; }
+.caps .cstate { flex: 1 1 auto; min-width: 0; font-size: 12.5px; color: var(--muted); text-align: right; }
+.caps .cpart { display: inline-block; max-width: 100%; vertical-align: top; } /* (a part wrapped in two: the name stays on its first line) */
+.caps .cstate .dot { margin-right: 6px; }
 .caps .cstate.ok { color: var(--text); }
 .caps .cstate.warn { color: var(--warn); }
-@media (max-width: 1100px) { .caps { grid-template-columns: 1fr; gap: 16px; } }
 
 table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th { text-align: left; font-weight: 600; font-size: 11.5px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); padding: 8px 10px 8px 0; }

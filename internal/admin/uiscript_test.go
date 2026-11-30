@@ -445,3 +445,53 @@ func TestUITimersAndReloadsBelongToTheirPage(t *testing.T) {
 		}
 	}
 }
+
+// A capability's state is made of parts that keep together ("serve stale",
+// "DNS Cookies"), so that it wraps between them, never inside one; the dot
+// goes with the first, each separator with the part before it.
+func TestUICapabilityStateParts(t *testing.T) {
+	got := runJS(t, []string{"capParts"}, `
+const h = (tag, a, ...kids) => ({ cls: a && a.class, kids: kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false) });
+const show = (n) => typeof n === "string" ? JSON.stringify(n) : n.cls + (n.kids.length ? "(" + n.kids.map(show).join(" ") + ")" : "");
+console.log(capParts("Prefetch · persistent · serve stale", "ok").flat().filter((k) => k !== null).map(show).join(" "));
+console.log(capParts("Off", "idle").flat().filter((k) => k !== null).map(show).join(" "));
+`)
+	want := `cpart(dot ok "Prefetch" " ·") " " cpart("persistent" " ·") " " cpart("serve stale")` + "\n" +
+		`cpart(dot idle "Off")`
+	if got != want {
+		t.Fatalf("parts:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The overview's Capabilities never cut a name short (it was cut to "C…"
+// beside "Prefetch · persistent · serve stale", and gone on narrow
+// screens): the state gives way, wrapping below the name and between its
+// parts, and the columns are as many as fit.
+func TestUICapabilityNamesNeverCut(t *testing.T) {
+	src, err := os.ReadFile("ui/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(sel string) string {
+		m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(sel) + ` \{([^}]*)\}`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("%s: no rule", sel)
+		}
+		return string(m[1])
+	}
+	if r := rule(".caps .cname"); strings.Contains(r, "ellipsis") || strings.Contains(r, "overflow") || !strings.Contains(r, "flex: none") {
+		t.Errorf(".caps .cname may be cut: %s", r)
+	}
+	if r := rule(".caps .cstate"); strings.Contains(r, "nowrap") || !strings.Contains(r, "min-width: 0") {
+		t.Errorf(".caps .cstate cannot give way: %s", r)
+	}
+	if r := rule(".caps a"); !strings.Contains(r, "flex-wrap: wrap") {
+		t.Errorf(".caps a: the state cannot go below the name: %s", r)
+	}
+	if r := rule(".caps .cpart"); !strings.Contains(r, "inline-block") {
+		t.Errorf(".caps .cpart: parts do not keep together: %s", r)
+	}
+	if r := rule(".caps"); !strings.Contains(r, "auto-fit") {
+		t.Errorf(".caps: a fixed number of columns, however narrow: %s", r)
+	}
+}

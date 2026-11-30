@@ -4,6 +4,21 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.2 (2026-11-30)
+
+**Capabilities that fit.** On the overview, the Capabilities list no longer
+cuts names short. Nothing to change on upgrade.
+
+### Fixed
+
+- **Capabilities names were cut short, or gone.** Beside a long state,
+  such as "Prefetch · persistent · serve stale" or "RRL · DNS Cookies",
+  the name was cut ("C…") on windows from about 1100 to 1400 px wide, and
+  could disappear on narrower ones. Names are now always whole: a state
+  that does not fit beside its name goes below it, and wraps between its
+  parts only where even that is too narrow. The groups take as many
+  columns as fit, rather than three on any window wider than 1100 px.
+
 ## 2.2.1 (2026-11-30)
 
 **Exits that change while in use.** With private locality on, changing
