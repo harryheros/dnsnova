@@ -31,7 +31,7 @@
   --ok: #34d399; --warn: #fbbf24; --err: #f87171; --idle: #8b9bb5; --off: rgba(140, 165, 205, 0.28);
   --c1: #4b93ff; --c2: #39d0f2; --c3: #34d399; --c4: #a78bfa;
   /* chart */
-  --area-top: rgba(75, 147, 255, 0.42);
+  --area-top: rgba(75, 147, 255, 0.32);
   --area-bottom: rgba(75, 147, 255, 0);
   --area: rgba(75, 147, 255, 0.16);
   --line-glow: none;
@@ -71,7 +71,7 @@
   --go: #1f6feb; --go-hover: #1a5fd0;
   --ok: #15803d; --warn: #b45309; --err: #c0392b; --idle: #64748b; --off: #c6d1e1;
   --c1: #1f6feb; --c2: #0ea5c6; --c3: #16a34a; --c4: #7c3aed;
-  --area-top: rgba(31, 111, 235, 0.22);
+  --area-top: rgba(31, 111, 235, 0.17);
   --area-bottom: rgba(31, 111, 235, 0);
   --area: rgba(31, 111, 235, 0.10);
   --line-glow: none;
@@ -372,7 +372,7 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
 .swatch { width: 14px; height: 3px; border-radius: 2px; background: var(--accent); }
-.swatch.dash { height: 0; border-top: 2px dashed var(--muted); background: none; }
+.swatch.band { height: 9px; border-radius: 2px; background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 55%, transparent); }
 .plot { position: relative; flex: 1; min-height: 260px; display: grid; grid-template-columns: 52px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) 26px; }
 .plot .yaxis { position: relative; grid-row: 1; grid-column: 1; font-family: var(--sans); font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .plot .yaxis span { position: absolute; right: 12px; transform: translateY(-50%); white-space: nowrap; }
@@ -384,8 +384,9 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .chart .grid { stroke: var(--hairline); stroke-width: 1; }
 .chart .vgrid { stroke: var(--hairline); stroke-width: 1; }
 .chart .area { stroke: none; }
-.chart .p50, .chart .traffic { stroke: var(--accent); fill: none; stroke-width: 2.25; stroke-linejoin: round; stroke-linecap: round; filter: var(--line-glow); }
-.chart .p95 { stroke: var(--muted); fill: none; stroke-width: 1.25; stroke-dasharray: 4 4; opacity: 0.8; }
+.chart .p50, .chart .traffic { stroke: var(--accent); fill: none; stroke-width: 1.75; stroke-linejoin: round; stroke-linecap: round; filter: var(--line-glow); }
+.chart .band { fill: color-mix(in srgb, var(--accent) 15%, transparent); stroke: none; }
+.chart .p95 { stroke: color-mix(in srgb, var(--accent) 50%, transparent); fill: none; stroke-width: 1; stroke-linejoin: round; }
 .chart .cursor { stroke: var(--border-strong); stroke-width: 1; }
 .pin { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #dff0ff; box-shadow: 0 0 0 3px rgba(75, 147, 255, 0.4); pointer-events: none; }
 :root[data-theme="light"] .pin { background: var(--accent); box-shadow: 0 0 0 3px rgba(31, 111, 235, 0.2); }
@@ -423,15 +424,27 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="
 .flow .colh { font-size: 9.5px; letter-spacing: 0.1em; fill: var(--faint); font-weight: 600; }
 .legend3 { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; padding-top: 10px; border-top: 1px solid var(--hairline); }
 .legend3 > div { display: flex; align-items: center; gap: 8px; }
+.legend3.cols2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 18px; } /* more than three: in rows of two, not one left over */
 .legend3 .num { color: var(--muted); font-size: 12.5px; }
 .nodechip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border); }
 a.nodechip { text-decoration: none; }
 a.nodechip:hover { border-color: var(--border-strong); color: var(--text); }
-/* the overview's Capabilities: what runs, grouped, each with its state. As
-   many columns as fit at 300px or more each; in a row the name is never cut:
-   the state goes below it when it does not fit beside it, and wraps between
-   its parts (each a .cpart) only where even that row is too narrow. */
-.caps { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px 28px; }
+/* the overview's Capabilities: what runs, grouped, each with its state.
+   Columns of 300px or more, by the card's own width: three groups in three,
+   or two side by side with the third below across both, its rows in two
+   halves (no group alone beside an empty column), or one. In a row the name
+   is never cut: the state goes below it when it does not fit beside it, and
+   wraps between its parts (each a .cpart) only where even that row is too
+   narrow. */
+.capsbox { container-type: inline-size; }
+.caps { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px 28px; }
+@container (min-width: 628px) and (max-width: 955.98px) {
+  .caps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .caps > section:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .caps > section:last-child:nth-child(odd) ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+  .caps > section:last-child:nth-child(odd) li:nth-child(2) { border-top: 0; }
+}
+@container (min-width: 956px) { .caps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 .caps h3 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
 .caps ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .caps li + li { border-top: 1px solid var(--hairline, var(--border)); }
@@ -753,7 +766,7 @@ details.adv[open] > summary .advnames { display: none; }
 .dcard > .sub { font-size: 12.5px; color: var(--muted); }
 .search input, main .search input[type=search] { border: 0; background: transparent !important; box-shadow: none; min-height: 0; padding: 0; max-width: none; }
 @media (max-width: 560px) {
-  .plot .xaxis span:nth-child(2), .plot .xaxis span:nth-child(4) { display: none; }
+  .plot .xaxis span.alt { display: none; }
   .plot { grid-template-columns: 44px minmax(0, 1fr); min-height: 220px; }
   .uprows .slot { grid-template-columns: 12px minmax(0, 1fr) 52px 56px; }
   .uprows .mini { display: none; }

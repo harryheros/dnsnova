@@ -4,6 +4,40 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.3 (2026-11-30)
+
+**Charts drawn closer to the figures, and an even overview.** Nothing to
+change on upgrade.
+
+### Changed
+
+- **Charts never show a value that was not measured.** The curves of the
+  traffic chart and of the small trends passed through every point but
+  could swing past them, drawing a dip before a burst, or a peak above it.
+  They now stay between the points they join.
+- **The latency chart** shows the median as a line and a light band up to
+  the 95th percentile, instead of a dashed 95th percentile line that broke
+  up wherever it rose and fell quickly.
+- **The time axis** falls on round times (every 10 minutes, 4 hours, or
+  midnight) rather than at fifths of the range (04:05, 08:55, 13:45), and
+  the value axis carries its unit (q/s). A point's reading sits beside the
+  cursor instead of over the point, and the line is a little finer.
+
+### Fixed
+
+- **Capabilities left an empty column.** On windows where its groups went
+  two per row, the third stood alone beside an empty half of the card. It
+  now spans both columns, its rows in two halves.
+- **An upstream not asked anything yet was shown as healthy**, and with
+  nothing asked at all the top bar said "Resolver healthy". It is now "Not
+  asked yet", and the top bar reads "Waiting for the first query" until a
+  query has been answered or has failed. The same holds with recursive
+  resolution before the first lookup.
+- **The Traffic Flow legend counted an idle upstream** (one that failed
+  long ago and has not been asked since) as standby, both being gray. It
+  now counts each state by name, in rows of two when there are more than
+  three.
+
 ## 2.2.2 (2026-11-30)
 
 **Capabilities that fit.** On the overview, the Capabilities list no longer

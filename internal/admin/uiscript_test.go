@@ -466,7 +466,9 @@ console.log(capParts("Off", "idle").flat().filter((k) => k !== null).map(show).j
 // The overview's Capabilities never cut a name short (it was cut to "C…"
 // beside "Prefetch · persistent · serve stale", and gone on narrow
 // screens): the state gives way, wrapping below the name and between its
-// parts, and the columns are as many as fit.
+// parts. The columns follow the card's own width, and in two the third
+// group spans both, its rows in two halves, rather than standing alone
+// beside an empty column.
 func TestUICapabilityNamesNeverCut(t *testing.T) {
 	src, err := os.ReadFile("ui/app.css")
 	if err != nil {
@@ -491,7 +493,98 @@ func TestUICapabilityNamesNeverCut(t *testing.T) {
 	if r := rule(".caps .cpart"); !strings.Contains(r, "inline-block") {
 		t.Errorf(".caps .cpart: parts do not keep together: %s", r)
 	}
-	if r := rule(".caps"); !strings.Contains(r, "auto-fit") {
-		t.Errorf(".caps: a fixed number of columns, however narrow: %s", r)
+	if r := rule(".capsbox"); !strings.Contains(r, "container-type: inline-size") {
+		t.Errorf(".capsbox: the columns cannot follow the card's width: %s", r)
+	}
+	two := regexp.MustCompile(`(?s)@container \(min-width: 628px\) and \(max-width: 955\.98px\) \{(.*?)\n\}`).FindSubmatch(src)
+	if two == nil || !strings.Contains(string(two[1]), ".caps > section:last-child:nth-child(odd) { grid-column: 1 / -1; }") ||
+		!strings.Contains(string(two[1]), "grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap") {
+		t.Errorf("two columns: the third group does not span both in two halves")
+	}
+	if !strings.Contains(string(src), "@container (min-width: 956px) { .caps { grid-template-columns: repeat(3, minmax(0, 1fr)); } }") {
+		t.Errorf("no three columns where three fit")
+	}
+}
+
+// A chart's curve passes through its points and never swings past them
+// (it drew a dip before a burst, and a peak above it, that were never
+// measured): each segment's control points stay between its two ends, so
+// the curve does too.
+func TestUISmoothNeverSwingsPast(t *testing.T) {
+	got := runJS(t, []string{"smooth"}, `
+const pts = [[0, 80], [10, 78], [20, 82], [30, 20], [40, 22], [50, 21], [60, 79], [70, 80], [80, 40]];
+const nums = smooth(pts, 100).slice(1).split(/[CL ,]/).filter(Boolean).map(Number); // (100: the chart's floor)
+if (nums.some((v) => !Number.isFinite(v))) console.log("not a number");
+let bad = [], x0 = nums[0], y0 = nums[1];
+for (let i = 2; i + 5 < nums.length + 1; i += 6) {
+  const [, c1y, , c2y, x1, y1] = nums.slice(i, i + 6);
+  const lo = Math.min(y0, y1) - 0.05, hi = Math.max(y0, y1) + 0.05;
+  if (!(c1y >= lo && c1y <= hi && c2y >= lo && c2y <= hi)) bad.push(x0 + "-" + x1);
+  x0 = x1; y0 = y1;
+}
+console.log(bad.join(" ") || "ok");
+`)
+	if got != "ok" {
+		t.Fatalf("swings past its points between x = %s", got)
+	}
+}
+
+// The traffic chart's time axis falls on round local times (it read 04:05,
+// 08:55, 13:45): every 10 minutes of an hour, 4 hours of a day, midnight in
+// a week; none crowding "now" at the end.
+func TestUITimeTicksAreRound(t *testing.T) {
+	got := runJS(t, []string{"timeTicks"}, `
+const now = Date.parse("2026-11-30T04:07:31");
+for (const [range, span, ok] of [
+  ["1h", 3600e3, (d) => d.getMinutes() % 10 === 0 && d.getSeconds() === 0],
+  ["24h", 86400e3, (d) => d.getHours() % 4 === 0 && d.getMinutes() === 0],
+  ["7d", 7 * 86400e3, (d) => d.getHours() === 0 && d.getMinutes() === 0],
+]) {
+  const ts = timeTicks(now - span, now, range);
+  const bad = ts.filter((t) => !ok(new Date(t)) || t >= now - span * 0.08 || t <= now - span);
+  console.log(range, ts.length, bad.length);
+}
+`)
+	if got != "1h 6 0\n24h 5 0\n7d 6 0" {
+		t.Fatalf("ticks (range, count, not round or crowding):\n%s", got)
+	}
+}
+
+// An upstream (or recursion) not asked anything yet is "Not asked yet", not
+// "Healthy", and the top bar waits for the first query instead of saying
+// the resolver is healthy; asked once, it is measured.
+func TestUIUpstreamNotAskedYet(t *testing.T) {
+	got := runJS(t, []string{"upAsked", "upState", "health"}, `
+const fresh = { address: "a", role: "primary", healthy: true, queries: 0, latency_ms: 0 };
+const asked = { ...fresh, queries: 3, latency_ms: 12, last_ok: "2026-11-30T04:00:00Z" };
+const standby = { ...fresh, address: "b", role: "fallback" };
+console.log(upState(fresh, [fresh]).label, "|", health({}, [fresh, standby]).join(" "));
+console.log(upState(asked, [asked]).label, "|", health({}, [asked, standby]).join(" "));
+console.log(upState(standby, [fresh, standby]).label);
+console.log(health({ recursion: { enabled: true, queries: 0, healthy: true } }, []).join(" "));
+console.log(health({ recursion: { enabled: true, queries: 9, healthy: true } }, []).join(" "));
+`)
+	want := "Not asked yet | idle Waiting for the first query\n" +
+		"Healthy | ok Resolver healthy\n" +
+		"Standby\n" +
+		"idle Waiting for the first query\n" +
+		"ok Resolver healthy"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The Traffic Flow legend counts states by name: an idle upstream (failed
+// long ago) was counted as "Standby" because both are gray.
+func TestUIFlowLegendByName(t *testing.T) {
+	got := runJS(t, []string{"flowLegend"}, `
+const outs = [{ cls: "ok", label: "Healthy" }, { cls: "idle", label: "Idle" }, { cls: "idle", label: "Standby" }, { cls: "idle", label: "Standby" }, { cls: "err", label: "Failing" }];
+console.log(flowLegend(outs).map((r) => r.join(":")).join(" "));
+console.log(flowLegend([{ cls: "ok", label: "Healthy" }]).map((r) => r.join(":")).join(" "));
+`)
+	want := "ok:Healthy:1 idle:Standby:2 idle:Idle:1 warn:Slow:0 err:Failing:1\n" +
+		"ok:Healthy:1 warn:Slow:0 err:Failing:0"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }

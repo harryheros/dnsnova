@@ -159,11 +159,13 @@ color. No glow on icons. Icons never replace a label.
   6. Capabilities (`s12`): grouped as resolution & routing, network &
      reliability, and security & governance; each states what is actually
      running ("Private locality · 3 exits", "Anycast · Announced") and
-     links to its page or setting. No on/off tallies. The groups take as
-     many columns as fit at 300 px each; a name is never cut short: a
-     state that does not fit beside it goes below it, and wraps between
-     its parts ("Prefetch · persistent · serve stale") only where even
-     that is too narrow.
+     links to its page or setting. No on/off tallies. Columns of 300 px or
+     more, by the card's own width: three groups in three; in two, the
+     third spans both with its rows in two halves, so that no group stands
+     beside an empty column; else one. A name is never cut short: a state
+     that does not fit beside it goes below it, and wraps between its
+     parts ("Prefetch · persistent · serve stale") only where even that is
+     too narrow.
   A refresh that fails keeps the last figures and says from when, rather
   than a state that is no longer known.
   Below 1360 px figures go two per row and the chart and flow stack; below
@@ -177,17 +179,27 @@ color. No glow on icons. Icons never replace a label.
   green when the change is good (latency down), red when bad, cyan when
   neither (traffic). The previous period is read from the next longer
   range and only shown when it covers at least 80% of the period.
-- **Traffic chart** (`trafficChart`): a crisp smooth line (Catmull-Rom,
-  never below zero, no glow) over a vertical gradient, axes in round steps, the 95th
-  percentile dashed in latency mode. With too little data a dashed frame
-  says why.
+- **Traffic chart** (`trafficChart`): a crisp smooth line through every
+  point that never swings past them (monotone cubic: no peak, dip or value
+  below zero that was not measured; no glow) over a vertical gradient. The
+  value axis is in round steps with its unit (q/s, ms); the time axis falls
+  on round local times (every 10 minutes of an hour, 4 hours of a day,
+  midnight in a week) and ends with "now". In latency mode the median is
+  the line and a light band reaches up to the 95th percentile. The
+  reading of a point sits beside the cursor, never over the point. With
+  too little data a dashed frame says why.
 - **Traffic Flow** (`flowCard`): clients by protocol (share of queries) →
   the node → upstreams or authoritative servers (health, latency, share).
   Link width follows the share; failing links are red, standby links
-  dashed gray. The diagram is static. The legend counts healthy, standby, slow and failing.
+  dashed gray. The diagram is static. The legend counts each state by name
+  (healthy, slow and failing always; standby, idle and not asked yet when
+  there are any), in rows of two when there are more than three.
 - **Lists**: rank, name in monospace, gradient bar, count, share.
 - **Upstream rows**: state dot, name and role, success rate, a latency
-  trend sampled while the page is open, smoothed latency.
+  trend sampled while the page is open, smoothed latency. An upstream not
+  asked anything since the start is "Not asked yet", not healthy: nothing
+  is said to work before it was seen to; the top bar then reads "Waiting
+  for the first query".
 - **Activity**: a state dot, message, repeat count, time ago.
 - **Settings**: label and help on the left, control on the right; changes
   are collected in the floating review panel before anything is applied.

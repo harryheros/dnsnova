@@ -916,7 +916,10 @@ function health(st, ups) {
   if (st && st.serves_dns === false) return ["warn", "DNS is not serving queries"];
   if (rec && rec.intercepted) return ["err", "DNS intercepted by the network"];
   if (rec && rec.clock_off_seconds) return ["err", "Server clock is wrong"];
-  if (rec) return rec.healthy ? ["ok", "Resolver healthy"] : rec.fallback ? ["warn", "Running on fallback"] : ["err", "Name servers unreachable"];
+  // nothing asked yet: not known to work, so not said to (nor to fail)
+  if (rec) return !rec.queries ? ["idle", "Waiting for the first query"] : rec.healthy ? ["ok", "Resolver healthy"] : rec.fallback ? ["warn", "Running on fallback"] : ["err", "Name servers unreachable"];
+  const primaries = ups.filter((u) => u.role !== "fallback");
+  if (primaries.length && !primaries.some(upAsked)) return ["idle", "Waiting for the first query"];
   const states = ups.map((u) => upState(u, ups).cls);
   const failing = states.filter((x) => x === "err").length, slow = states.filter((x) => x === "warn").length;
   if (ups.length && failing === ups.length) return ["err", "All upstreams failing"];
@@ -1256,10 +1259,15 @@ function noteLatency(ups) {
 // the median of the healthy primaries and over 50 ms, or over 500 ms),
 // failing, idle (failed last, but nothing asked since, long ago), or standing
 // by (a healthy fallback).
+// upAsked: the upstream has been asked something since the start, so its
+// state is measured rather than assumed.
+const upAsked = (u) => !!(u.queries || u.last_ok || u.last_error);
+
 function upState(u, ups) {
   if (!u.healthy && u.idle) return { cls: "idle", label: "Idle" };
   if (!u.healthy) return { cls: "err", label: "Failing" };
   if (u.role === "fallback") return { cls: "idle", label: "Standby" };
+  if (!upAsked(u)) return { cls: "idle", label: "Not asked yet" };
   const lat = ups.filter((x) => x.healthy && x.role === "primary" && x.latency_ms > 0).map((x) => x.latency_ms).sort((a, b) => a - b);
   const med = lat.length ? lat[Math.floor(lat.length / 2)] : 0;
   if (u.latency_ms > 500 || (lat.length > 1 && u.latency_ms > 3 * med && u.latency_ms > 50)) return { cls: "warn", label: "Slow" };
@@ -1364,16 +1372,32 @@ function bucket(ser, max) {
   }
   return out;
 }
-// smooth draws a line through points as gentle curves (Catmull-Rom), never
-// overshooting below the baseline.
-function smooth(pts, base) {
-  if (pts.length < 3) return "M" + pts.map((p) => p.join(",")).join("L");
-  let d = `M${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const p0 = pts[i - 1] || pts[i], p1 = pts[i], p2 = pts[i + 1], p3 = pts[i + 2] || p2;
-    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, Math.min(base, p1[1] + (p2[1] - p0[1]) / 6)];
-    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, Math.min(base, p2[1] - (p3[1] - p1[1]) / 6)];
-    d += `C${c1[0].toFixed(1)},${c1[1].toFixed(1)} ${c2[0].toFixed(1)},${c2[1].toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+// smooth draws a line through points (x increasing) as gentle curves that
+// never swing past them: between two points the curve stays between their
+// values (monotone cubic, Steffen), so it shows no peak, dip or value below
+// zero that was not measured.
+function smooth(pts) {
+  const n = pts.length, f = (v) => v.toFixed(1);
+  if (n < 3) return "M" + pts.map((p) => p.map(f).join(",")).join("L");
+  const hs = [], ss = [];
+  for (let i = 0; i < n - 1; i++) {
+    hs.push(pts[i + 1][0] - pts[i][0]);
+    ss.push(hs[i] ? (pts[i + 1][1] - pts[i][1]) / hs[i] : 0);
+  }
+  const m = new Array(n);
+  for (let i = 1; i < n - 1; i++) {
+    const p = (ss[i - 1] * hs[i] + ss[i] * hs[i - 1]) / (hs[i - 1] + hs[i]);
+    m[i] = (Math.sign(ss[i - 1]) + Math.sign(ss[i])) * Math.min(Math.abs(ss[i - 1]), Math.abs(ss[i]), 0.5 * Math.abs(p)) || 0;
+  }
+  // the ends: the slope the curve would have there, held to the first and last segment
+  m[0] = (3 * ss[0] - m[1]) / 2;
+  m[n - 1] = (3 * ss[n - 2] - m[n - 2]) / 2;
+  if (Math.sign(m[0]) !== Math.sign(ss[0])) m[0] = 0;
+  if (Math.sign(m[n - 1]) !== Math.sign(ss[n - 2])) m[n - 1] = 0;
+  let d = `M${f(pts[0][0])},${f(pts[0][1])}`;
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[i + 1], k = hs[i] / 3;
+    d += `C${f(x0 + k)},${f(y0 + m[i] * k)} ${f(x1 - k)},${f(y1 - m[i + 1] * k)} ${f(x1)},${f(y1)}`;
   }
   return d;
 }
@@ -1393,7 +1417,7 @@ function sparkline(values) {
   const max = Math.max(...values) * 1.08 || 1, min = Math.min(...values) * 0.85;
   const pts = values.map((v, i) => [(i * W) / (values.length - 1), H - ((v - min) / (max - min || 1)) * (H - top)]);
   const [id, grad] = vgrad("color-mix(in srgb, var(--kc, var(--accent)) 45%, transparent)", "color-mix(in srgb, var(--kc, var(--accent)) 0%, transparent)");
-  const d = smooth(pts, H);
+  const d = smooth(pts);
   return s("svg", { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", "aria-hidden": "true", class: "spark" },
     s("defs", null, grad), s("path", { class: "a", d: `${d}L${W},${H}L0,${H}Z`, fill: `url(#${id})` }),
     s("path", { class: "l", d, "vector-effect": "non-scaling-stroke" }));
@@ -1592,11 +1616,11 @@ function capabilitiesCard(st, open) {
     ]],
   ];
   return card("s12", "Capabilities", "sliders", null,
-    h("div", { class: "caps" }, groups.map(([title, items]) => h("section", { "aria-label": title },
+    h("div", { class: "capsbox" }, h("div", { class: "caps" }, groups.map(([title, items]) => h("section", { "aria-label": title },
       h("h3", null, title),
       h("ul", null, items.map(([ic, name, cls, text, href]) => h("li", null,
         h("a", { href }, line(ic, 16), h("span", { class: "cname" }, name),
-          h("span", { class: "cstate " + cls }, capParts(text, cls))))))))));
+          h("span", { class: "cstate " + cls }, capParts(text, cls)))))))))));
 }
 
 // capParts: a capability's state in parts that each keep together ("serve
@@ -1653,7 +1677,18 @@ function miniTrend(vals) {
   if (vals.length < 3) return s("svg", { class: "mini", viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" }, s("line", { class: "base", x1: 2, x2: W - 2, y1: H / 2, y2: H / 2 }));
   const max = Math.max(...vals), min = Math.min(...vals), r = max - min || 1;
   const pts = vals.map((v, i) => [2 + (i * (W - 4)) / (vals.length - 1), H - 3 - ((v - min) / r) * (H - 6)]);
-  return s("svg", { class: "mini", viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" }, s("path", { class: "l", d: smooth(pts, H) }));
+  return s("svg", { class: "mini", viewBox: `0 0 ${W} ${H}`, "aria-hidden": "true" }, s("path", { class: "l", d: smooth(pts) }));
+}
+
+// flowLegend counts the states shown on the right of the flow by name, as
+// [dot class, name, count]: gray ones are told apart (Standby, Idle, Not
+// asked yet), and Healthy, Slow and Failing are always listed.
+function flowLegend(outs) {
+  const order = ["Healthy", "Standby", "Fallback", "Not asked yet", "Idle", "Slow", "Failing"];
+  const always = { Healthy: "ok", Slow: "warn", Failing: "err" };
+  const n = {};
+  outs.forEach((o) => { n[o.label] = (n[o.label] || 0) + 1; });
+  return order.filter((l) => n[l] || always[l]).map((l) => [always[l] || "idle", l, n[l] || 0]);
 }
 
 // flowCard draws how queries move through this node: protocols in, the node,
@@ -1664,9 +1699,9 @@ function flowCard(st, stats, ups, total, open, rec, nowRate) {
   const ins = PROTOS.filter(([k]) => open.includes(k) || stats.queries[k]);
   const inList = ins.length ? ins : PROTOS.slice(0, 2);
   const outs = rec
-    ? [{ name: "Root & authoritative", sub: `${fmt.short(rec.cache.servers)} servers`, cls: rec.healthy && !rec.intercepted ? "ok" : "err", w: Math.max(1, rec.queries - (rec.fallbacks || 0)) },
-      ...(rec.fallback ? ups.slice(0, 3).map((u) => ({ name: upName(u.address), sub: "fallback", cls: "idle", w: rec.fallbacks || 0 })) : [])]
-    : ups.slice(0, 6).map((u) => { const us = upState(u, ups); return { name: upName(u.address), sub: `${u.latency_ms ? fmt.ms(u.latency_ms) + " ms" : "–"} · ${u.role}`, cls: us.cls, w: u.queries }; });
+    ? [{ name: "Root & authoritative", sub: `${fmt.short(rec.cache.servers)} servers`, ...(!rec.queries ? { cls: "idle", label: "Not asked yet" } : rec.healthy && !rec.intercepted ? { cls: "ok", label: "Healthy" } : { cls: "err", label: "Failing" }), w: Math.max(1, rec.queries - (rec.fallbacks || 0)) },
+      ...(rec.fallback ? ups.slice(0, 3).map((u) => ({ name: upName(u.address), sub: "fallback", cls: "idle", label: "Fallback", w: rec.fallbacks || 0 })) : [])]
+    : ups.slice(0, 6).map((u) => { const us = upState(u, ups); return { name: upName(u.address), sub: `${u.latency_ms ? fmt.ms(u.latency_ms) + " ms" : "–"} · ${u.role}`, cls: us.cls, label: us.label, w: u.queries }; });
   const outTotal = Math.max(1, sum(outs.map((o) => o.w)));
   const ys = (n) => Array.from({ length: n }, (_, i) => (n === 1 ? cy : 42 + (i * (H - 62)) / (n - 1)));
   const iy = ys(inList.length), oy = ys(Math.max(1, outs.length));
@@ -1704,19 +1739,31 @@ function flowCard(st, stats, ups, total, open, rec, nowRate) {
     s("text", { class: "colh", x: cx, y: 14, "text-anchor": "middle" }, "NODE"),
     s("text", { class: "colh", x: 340, y: 14, "text-anchor": "middle" }, rec ? "RESOLUTION" : "UPSTREAMS"),
     links, node, marks);
-  const counts = { ok: 0, warn: 0, err: 0, idle: 0 };
-  outs.forEach((o) => counts[o.cls]++);
-  const rowsL = [["ok", "Healthy", counts.ok], ["warn", "Slow", counts.warn], ["err", "Failing", counts.err]];
-  if (counts.idle) rowsL.splice(1, 0, ["idle", rec ? "Fallback" : "Standby", counts.idle]);
+  const rowsL = flowLegend(outs);
   const cl = state.cluster || {}, nodes = cl.nodes || [];
   const chip = cl.role === "primary" ? `${nodes.filter((x) => x.online).length} of ${nodes.length} nodes` : cl.role === "follower" ? "follower" : "1 node";
   return card("s4 flowcard", "Traffic Flow", "network", h("a", { class: "nodechip", href: "#/nodes", title: cl.role ? "Nodes of this cluster" : "Standalone node" }, h("span", { class: "dot lit ok" }), chip),
     h("div", { class: "flow" }, svg),
-    h("div", { class: "legend3" }, rowsL.map(([cls, t, n]) => h("div", null, h("span", { class: "dot lit " + cls }), t, h("span", { class: "num" }, n)))));
+    h("div", { class: "legend3" + (rowsL.length > 3 ? " cols2" : "") }, rowsL.map(([cls, t, n]) => h("div", null, h("span", { class: "dot lit " + cls }), t, h("span", { class: "num" }, n)))));
 }
 
 // trafficChart draws queries per second (or response times) as an area with
 // a glowing line, with readable axes and a readout under the pointer.
+// timeTicks: round local times inside (t0, t1), as ms: every 10 minutes of an
+// hour, 4 hours of a day, each day of a week, every 5 days of a month. None
+// close to the end, where "now" is.
+function timeTicks(t0, t1, range) {
+  const [unit, n] = { "1h": ["m", 10], "24h": ["h", 4], "7d": ["d", 1], "30d": ["d", 5] }[range] || ["h", 4];
+  const d = new Date(t0);
+  d.setHours(0, 0, 0, 0); // from the day's start, so the steps fall on round times
+  const next = () => unit === "m" ? d.setMinutes(d.getMinutes() + n) : unit === "h" ? d.setHours(d.getHours() + n) : d.setDate(d.getDate() + n);
+  const out = [];
+  for (let guard = 0; guard < 1000 && d.getTime() < t1 - (t1 - t0) * 0.08; guard++, next()) {
+    if (d.getTime() > t0 + (t1 - t0) * 0.02) out.push(d.getTime());
+  }
+  return out;
+}
+
 function trafficChart(ser0, total, range, label, metric) {
   if (ser0.length < 2 || !total) {
     return h("div", { class: "chartempty" },
@@ -1736,19 +1783,26 @@ function trafficChart(ser0, total, range, label, metric) {
   const x = (i) => (i * W) / (ser.length - 1);
   const y = (v) => H - (v / yMax) * H;
   const pts = ser.map((p, i) => [x(i), y(val(p))]);
-  const d = smooth(pts, H);
+  const d = smooth(pts);
   const [gid, grad] = vgrad("var(--area-top)", "var(--area-bottom)");
   const cursor = s("line", { class: "cursor", x1: 0, x2: 0, y1: 0, y2: H, "vector-effect": "non-scaling-stroke", visibility: "hidden" });
-  const xt = [0, 0.2, 0.4, 0.6, 0.8, 1];
+  // the x axis: round times, and "now" at the end
+  const t0 = Date.parse(ser[0].t), t1 = Date.parse(ser[ser.length - 1].t);
+  const ticks = timeTicks(t0, t1, range).map((t) => [t, (t - t0) / (t1 - t0)]);
+  // latency: the median, and the band up to the 95th percentile (where
+  // the slower answers lie) instead of a second line
+  const p95 = lat ? ser.map((p, i) => [x(i), y(Math.max(p.latency.p95_ms, p.latency.p50_ms))]) : null;
+  const band = lat ? `${smooth(p95)}L${pts[pts.length - 1].map((v) => v.toFixed(1)).join(",")}${smooth([...pts].reverse()).replace(/^M[^C]*/, "")}Z` : null;
   const svg = s("svg", { class: "chart", viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: "none", role: "img", "aria-label": `${lat ? "Median response time" : "Queries per second"}, ${label}; highest ${lat ? fmt.ms(raw) + " ms" : fmt.rate(raw)}` },
     s("defs", null, grad),
     [0, 1, 2, 3, 4].map((k) => s("line", { class: "grid", x1: 0, x2: W, y1: y(k * stepY), y2: y(k * stepY), "vector-effect": "non-scaling-stroke" })),
-    xt.slice(1, -1).map((f) => s("line", { class: "vgrid", x1: f * W, x2: f * W, y1: 0, y2: H, "vector-effect": "non-scaling-stroke" })),
+    ticks.map(([, f]) => s("line", { class: "vgrid", x1: f * W, x2: f * W, y1: 0, y2: H, "vector-effect": "non-scaling-stroke" })),
     s("path", { class: "area", d: `${d}L${W},${H}L0,${H}Z`, fill: `url(#${gid})` }),
-    lat ? s("path", { class: "p95", d: smooth(ser.map((p, i) => [x(i), y(p.latency.p95_ms)]), H), "vector-effect": "non-scaling-stroke" }) : null,
+    lat ? s("path", { class: "band", d: band }) : null,
+    lat ? s("path", { class: "p95", d: smooth(p95), "vector-effect": "non-scaling-stroke" }) : null,
     s("path", { class: lat ? "p50" : "traffic", d, "vector-effect": "non-scaling-stroke" }),
     cursor);
-  const unitOf = (v) => (lat ? (v ? fmt.ms(v) + " ms" : "0") : fmt.rate(v));
+  const unitOf = (v) => (!v ? "0" : lat ? fmt.ms(v) + " ms" : fmt.rate(v) + " q/s");
   const yaxis = h("div", { class: "yaxis", "aria-hidden": "true" }, [0, 1, 2, 3, 4].map((k) => { const e = h("span", null, unitOf(k * stepY)); e.style.top = (100 - k * 25) + "%"; return e; }));
   const ends = pts[pts.length - 1];
   const endPin = h("span", { class: "pin" });
@@ -1758,9 +1812,9 @@ function trafficChart(ser0, total, range, label, metric) {
   const tip = h("div", { class: "tip", hidden: true });
   const wrap = h("div", { class: "chartwrap" }, svg, endPin, hover, tip);
   const full = range === "7d" || range === "30d" ? "full" : false;
-  const xaxis = h("div", { class: "xaxis", "aria-hidden": "true" }, xt.map((f, i) => {
-    const p = ser[Math.round(f * (ser.length - 1))];
-    const e = h("span", { class: i === 0 ? "first" : i === xt.length - 1 ? "last" : "" }, i === xt.length - 1 ? "now" : fmt.time(p.t, full ? true : false));
+  // (every other label gives way on a narrow screen, counted from "now")
+  const xaxis = h("div", { class: "xaxis", "aria-hidden": "true" }, [...ticks, [t1, 1]].map(([t, f], i, all) => {
+    const e = h("span", { class: f === 1 ? "last" : (all.length - 1 - i) % 2 ? "alt" : "" }, f === 1 ? "now" : fmt.time(new Date(t).toISOString(), full ? true : false));
     e.style.left = f * 100 + "%";
     return e;
   }));
@@ -1777,17 +1831,18 @@ function trafficChart(ser0, total, range, label, metric) {
     hover.style.top = (pts[i][1] / H) * 100 + "%";
     fill(tip, h("div", { class: "mono small" }, fmt.time(p.t, full)),
       h("div", null, h("span", { class: "swatch" }), lat ? " median " : " ", h("strong", { class: "num" }, lat ? fmt.ms(p.latency.p50_ms) + " ms" : fmt.rate(val(p)) + " q/s")),
-      lat ? h("div", null, h("span", { class: "swatch dash" }), " 95th ", h("strong", { class: "num" }, fmt.ms(p.latency.p95_ms) + " ms")) : h("div", { class: "muted" }, "median " + fmt.ms(p.latency.p50_ms) + " ms"),
+      lat ? h("div", null, h("span", { class: "swatch band" }), " 95th ", h("strong", { class: "num" }, fmt.ms(p.latency.p95_ms) + " ms")) : h("div", { class: "muted" }, "median " + fmt.ms(p.latency.p50_ms) + " ms"),
       h("div", { class: "muted" }, fmt.int(p.queries) + " queries"));
     tip.hidden = false;
-    const left = (i / (ser.length - 1)) * r.width;
-    tip.style.left = Math.min(Math.max(0, left - tip.offsetWidth / 2), r.width - tip.offsetWidth) + "px";
+    // beside the cursor (right, or left near the end), never over the point read
+    const left = (i / (ser.length - 1)) * r.width, gap = 14;
+    tip.style.left = (left + gap + tip.offsetWidth <= r.width ? left + gap : Math.max(0, left - gap - tip.offsetWidth)) + "px";
   };
   svg.addEventListener("pointermove", show);
   svg.addEventListener("pointerdown", show);
   svg.addEventListener("pointerleave", () => { tip.hidden = true; hover.hidden = true; cursor.setAttribute("visibility", "hidden"); });
   return [h("div", { class: "plot" }, yaxis, wrap, xaxis),
-    lat ? h("div", { class: "legend" }, h("span", null, h("span", { class: "swatch" }), "median"), h("span", null, h("span", { class: "swatch dash" }), "95th percentile")) : null];
+    lat ? h("div", { class: "legend" }, h("span", null, h("span", { class: "swatch" }), "median"), h("span", null, h("span", { class: "swatch band" }), "up to the 95th percentile")) : null];
 }
 
 // ---------- upstreams and lookup ----------
@@ -1806,14 +1861,16 @@ function upstreamsPage(main) {
         return;
       }
       const q = sum(upstreams.map((u) => u.queries)), errs = sum(upstreams.map((u) => u.errors));
-      const healthyN = upstreams.filter((u) => u.healthy).length;
+      // healthy: answered when asked; one not asked yet is not counted as either
+      const healthyN = upstreams.filter((u) => u.healthy && upAsked(u)).length;
+      const failingN = upstreams.filter((u) => !u.healthy).length, unaskedN = upstreams.filter((u) => !upAsked(u)).length;
       // with recursion every upstream is a fallback: average those instead
       const primaries = upstreams.some((u) => u.role === "primary");
       const lats = upstreams.filter((u) => u.healthy && (u.role === "primary" || !primaries) && u.latency_ms).map((u) => u.latency_ms);
       const tile = (color, ic, label, value, unit, note) => kpiCard(color, ic, label, value, unit, null, note, null, true);
       fill(body, upMode(rec),
         h("div", { class: "dash" },
-        tile("var(--c3)", "shieldcheck", "Healthy", `${healthyN}/${upstreams.length}`, null, healthyN === upstreams.length ? "none failing" : "some failing"),
+        tile("var(--c3)", "shieldcheck", "Healthy", `${healthyN}/${upstreams.length}`, null, failingN ? "some failing" : unaskedN ? `${unaskedN} not asked yet` : "none failing"),
         tile("var(--c1)", "bolt", primaries ? "Primary latency" : "Fallback latency", lats.length ? fmt.ms(sum(lats) / lats.length) : "–", lats.length ? "ms" : null, "average, smoothed"),
         tile("var(--c2)", "layers", "Success rate", q ? fmt.pct(1 - errs / q) : "–", null, `${fmt.int(errs)} errors`),
         tile("var(--c1)", "bars", "Queries sent", fmt.short(q), null, "since start")),
@@ -1827,7 +1884,7 @@ function upstreamsPage(main) {
           h("td", { class: "r num", "data-label": "Queries" }, fmt.int(u.queries)),
           h("td", { class: "r num", "data-label": "Errors" }, fmt.int(u.errors) + (u.queries ? ` · ${successRate(u)} ok` : "")),
           h("td", { class: "muted gap", "data-label": "Last error" }, u.last_error ? fmt.ago(u.last_error) : "never"))))))),
-        h("p", { class: "small muted" }, "Latency is smoothed over recent responses; failures are not included. Idle: the last query failed over five minutes ago and none has been sent since. Slow: over 500 ms, or three times slower than the other primaries and over 50 ms. Standby: a secondary upstream resolver, used only when every primary fails. Configure them in ", h("a", { href: "#/settings/dns?focus=upstream.primary" }, "DNS & upstreams"), "; send each the same query in ", h("a", { href: "#/tools/lookup" }, "Compare upstreams"), "."));
+        h("p", { class: "small muted" }, "Latency is smoothed over recent responses; failures are not included. Not asked yet: no query has been sent to it since DNSNova started, so its state is not known. Idle: the last query failed over five minutes ago and none has been sent since. Slow: over 500 ms, or three times slower than the other primaries and over 50 ms. Standby: a secondary upstream resolver, used only when every primary fails. Configure them in ", h("a", { href: "#/settings/dns?focus=upstream.primary" }, "DNS & upstreams"), "; send each the same query in ", h("a", { href: "#/tools/lookup" }, "Compare upstreams"), "."));
     } catch (e) { if (e.status !== 401) fill(body, errorBox(e)); }
   };
   load();
