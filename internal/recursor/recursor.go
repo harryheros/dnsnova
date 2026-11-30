@@ -124,10 +124,13 @@ type Recursor struct {
 	// view of names whose answers vary; delegations learned through one
 	// path (keyed by zone and view)
 	loc     atomic.Pointer[locState]
+	locGen  atomic.Uint64 // the last locState.gen given
 	lsets   *ttlMap[*locEntry]
 	vdelegs *ttlMap[*delegation]
-	// netMu orders a change of the client subnet against resolutions (see
-	// SetConfig): nothing learned for the old network is cached after it.
+	// netMu orders a change of the client subnet, or of the exits, against
+	// clients' resolutions (see SetConfig, setLocality): nothing learned for
+	// the old network is cached after it, and no lookup sees two sets of
+	// exits.
 	netMu sync.RWMutex
 	Stats Stats
 	log   *slog.Logger
@@ -350,13 +353,15 @@ type task struct {
 	// (0: from the server itself, i: through exit i). pinned: a measurement
 	// through exit view (ExchangeExit), every zone below the top-level
 	// domains asked there. clientView: the view of the client a client's
-	// lookup is for. splice: where an answer for every view was put into
-	// this lookup's answer. (Nothing here points to an exit: a pointer read
-	// from the task and kept would let every task's contents escape to the
-	// heap, a cost on every query.)
+	// lookup is for. gen: the exits (locState.gen) those views are of.
+	// splice: where an answer for every view was put into this lookup's
+	// answer. (Nothing here points to an exit: a pointer read from the task
+	// and kept would let every task's contents escape to the heap, a cost
+	// on every query.)
 	view       int
 	pinned     bool
 	clientView int
+	gen        uint64
 	splice     *splice
 	// scope: how far the answer to a client's network holds, the widest
 	// scope any reply in its chain gave (RFC 7871 7.3.1)
@@ -444,10 +449,25 @@ func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pi
 	}
 	t := newTask()
 	t.private = private
-	if pin != nil {
+	// the exits stay these until the lookup is done (netMu)
+	lc, x := r.loc.Load(), locality.VariantsFrom(ctx)
+	if lc != nil {
+		t.gen = lc.gen
+	}
+	switch {
+	case pin != nil:
+		if lc == nil || lc.exit(pin.view) != pin {
+			return nil, errExitReplaced
+		}
 		t.view, t.pinned = pin.view, true
-	} else if lc := r.loc.Load(); lc != nil {
-		t.clientView = min(max(locality.ViewFrom(ctx), 0), len(lc.exits))
+	case x == nil:
+	case lc != nil && x.Layout == lc.layout:
+		t.clientView = min(max(x.View, 0), len(lc.exits))
+	default:
+		// made for the views of other exits (settings changing): the server's
+		// own answer, for this client only
+		x.Discard()
+		x = nil
 	}
 	ans, err := r.resolve(ctx, t, q.Name, q.Type, cfg.DNSSEC)
 	if !t.asked.IsZero() { // name servers were asked: not from the cache
@@ -459,10 +479,8 @@ func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pi
 		}
 		return nil, err
 	}
-	if t.splice != nil {
-		if x := locality.VariantsFrom(ctx); x != nil {
-			x.Set(r.variants(q, flags, t.splice, cfg.DNSSEC, validate))
-		}
+	if t.splice != nil && x != nil {
+		x.Set(r.variants(lc, q, flags, t.splice, cfg.DNSSEC, validate))
 	}
 	resp := r.respond(q, flags, ans, validate)
 	if echo != nil {

@@ -180,10 +180,14 @@ func askView(t *testing.T, r *Recursor, view int, name string, x *locality.Varia
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	ctx = locality.WithView(ctx, view)
-	if x != nil {
-		ctx = locality.WithVariants(ctx, x)
+	if x == nil {
+		x = &locality.Variants{}
 	}
+	x.View = view // as the resolver asks: a view of the exits in use
+	if lc := r.loc.Load(); lc != nil {
+		x.Layout = lc.layout
+	}
+	ctx = locality.WithVariants(ctx, x)
 	q := buildQuery(77, dotted(name), m.TypeA, true, nil)
 	q[2] |= 1
 	resp, err := r.Exchange(ctx, q)
@@ -195,6 +199,16 @@ func askView(t *testing.T, r *Recursor, view int, name string, x *locality.Varia
 		t.Fatal(err)
 	}
 	return addrs(msg)
+}
+
+// viewCtx is ctx for a lookup made for a client in view, a view of the
+// exits in use now, as the resolver makes it.
+func viewCtx(ctx context.Context, r *Recursor, view int) context.Context {
+	x := &locality.Variants{View: view}
+	if lc := r.loc.Load(); lc != nil {
+		x.Layout = lc.layout
+	}
+	return locality.WithVariants(ctx, x)
 }
 
 // waitFor polls cond for up to two seconds.

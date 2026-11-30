@@ -116,9 +116,14 @@ func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceR
 	t.trace = &tracer{start: time.Now()}
 	t.fresh = true
 	out := &TraceResult{Name: m.NameString(name), Type: m.TypeString(qtype)}
+	r.netMu.RLock() // the exits stay these for the whole trace
+	lc := r.loc.Load()
+	if lc != nil {
+		t.gen = lc.gen
+	}
 	if name, ok := ctx.Value(traceExitKey{}).(string); ok {
-		lc := r.loc.Load()
 		if lc == nil {
+			r.netMu.RUnlock()
 			out.Rcode, out.Error = "SERVFAIL", "private locality is off: no exits"
 			return out
 		}
@@ -129,6 +134,7 @@ func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceR
 			}
 		}
 		if ex == nil {
+			r.netMu.RUnlock()
 			out.Rcode, out.Error = "SERVFAIL", "no exit named "+name
 			return out
 		}
@@ -140,7 +146,6 @@ func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceR
 			out.Subnet = ex.ex.Hint.String()
 		}
 	}
-	r.netMu.RLock()
 	ans, err := r.resolve(ctx, t, name, qtype, cfg.DNSSEC)
 	r.netMu.RUnlock()
 	out.MS = float64(time.Since(t.trace.start).Microseconds()) / 1000

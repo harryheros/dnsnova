@@ -236,6 +236,15 @@ server's answers, EDNS Client Subnet (each client's network, or one for
 all) and private locality. The
 *Private locality* page says, while it is off, what it still needs.
 
+Other exits (added, removed, in another order), or turning it off, take
+effect between lookups: the change waits for the lookups under the old
+exits, at most as long as the slowest of them, so that none uses both. The
+answers kept for each place are forgotten, as they belonged to the old
+exits; the zones found to vary are kept. A lookup that outlasts its client
+(the other places of a lookup made for every place) finishes with the old
+exits and keeps nothing; a measurement through an exit being replaced
+gets SERVFAIL.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `enabled` | `false` | Turns it on (needs recursion, not with EDNS Client Subnet) |

@@ -114,19 +114,24 @@ func New(s Settings, ups Exchanger, st *stats.Stats) *Resolver {
 // SetSettings applies new settings; cached answers are kept.
 func (r *Resolver) SetSettings(s Settings) {
 	old := r.set.Load()
-	if old != nil && (!bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets)) {
-		r.netMu.Lock() // waits for lookups under the old network
+	network := old != nil && (!bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets))
+	views := old != nil && old.Locality.Signature() != s.Locality.Signature()
+	if network || views {
+		// Waits for lookups under the old settings (each holds netMu), so
+		// that none keeps an answer for the old network, or answers for the
+		// views of other exits, after this.
+		r.netMu.Lock()
 		r.set.Store(&s)
-		r.cache.clear() // answers for another network, or from other servers
+		if network {
+			r.cache.clear() // answers for another network, or from other servers
+		} else {
+			r.cache.dropVariants() // kept per view: of other exits (or locality is off)
+		}
 		r.netMu.Unlock()
 	} else {
 		r.set.Store(&s)
 	}
 	r.cache.setSize(s.CacheSize)
-	if old != nil && old.Locality.Signature() != s.Locality.Signature() {
-		// answers kept per view belonged to other exits (or locality is off)
-		r.cache.dropVariants()
-	}
 	if old == nil || old.UpstreamConcurrency != s.UpstreamConcurrency {
 		if s.UpstreamConcurrency > 0 {
 			ch := make(chan struct{}, s.UpstreamConcurrency)
@@ -556,8 +561,10 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 	}
 	var vars *locality.Variants
 	if s.Locality != nil && fwd == nil {
-		vars = &locality.Variants{}
-		ctx = locality.WithVariants(locality.WithView(ctx, view), vars)
+		// (the view, with the exits it is a view of: the recursion answers
+		// for it only if its exits are these)
+		vars = &locality.Variants{View: view, Layout: s.Locality.Signature()}
+		ctx = locality.WithVariants(ctx, vars)
 	}
 	resp, err := x.Exchange(ctx, m.BuildUpstreamQuery(q, ecs))
 	if err == nil && fwd != nil && len(resp) >= m.HeaderLen {
@@ -587,7 +594,10 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 		e.cacheable = e.ttl > 0
 	}
 	e.expire = e.stored.Add(time.Duration(e.ttl) * time.Second)
-	if vars != nil && err == nil && !e.failure {
+	switch {
+	case vars != nil && vars.Discarded():
+		e.cacheable = false // the client's own answer, for views of other exits
+	case vars != nil && err == nil && !e.failure:
 		e.addVariants(vars.Get(), q, view, s)
 	}
 	key := q.CacheKey()

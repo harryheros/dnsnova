@@ -23,6 +23,7 @@ type geoUp struct {
 	sawVars  bool        // a lookup carried somewhere to put every view's answer
 	missing  int         // this view's answer is not known yet (-1: none missing)
 	ttlByVar []uint32
+	discard  bool // its exits are not the views asked for: the server's answer, discarded
 }
 
 func (g *geoUp) answer(req []byte, view int) []byte {
@@ -36,7 +37,10 @@ func (g *geoUp) Exchange(ctx context.Context, req []byte) ([]byte, error) {
 		return nil, err
 	}
 	x := locality.VariantsFrom(ctx)
-	view := locality.ViewFrom(ctx)
+	view := 0
+	if x != nil {
+		view = x.View
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sawVars = g.sawVars || x != nil
@@ -44,6 +48,10 @@ func (g *geoUp) Exchange(ctx context.Context, req []byte) ([]byte, error) {
 		return m.Answer(req, q, 300, []byte{9, 9, 9, 9}), nil
 	}
 	g.calls[view]++
+	if x != nil && g.discard {
+		x.Discard()
+		return g.answer(req, 0), nil
+	}
 	if x != nil {
 		resps := make([][]byte, 3)
 		for v := range resps {

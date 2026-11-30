@@ -164,9 +164,14 @@ func (e *exitPath) takeOut(r *Recursor, now time.Time) {
 		"exit", e.name, "for", pause.String())
 }
 
-// locState is private locality while it is on.
+// locState is private locality while it is on: one set of exits. Its
+// views mean those exits only (view i is exits[i-1]), so a view number is
+// used only with the locState it was taken from: by gen, which no other
+// set of exits has (see setLocality).
 type locState struct {
-	exits   []*exitPath // view i is exits[i-1]
+	gen     uint64
+	layout  string // locality.Layout of the exits: the resolver's name for these views
+	exits   []*exitPath
 	timeout atomic.Int64
 	relearn atomic.Int64
 	fanout  bucket
@@ -203,20 +208,25 @@ func sameExits(a, b []locality.Exit) bool {
 
 // setLocality applies the locality settings: new exits start afresh (their
 // answers and delegations are forgotten); the zones learned are kept.
+//
+// Other exits (or none) take over only once the clients' lookups under the
+// old ones are done (each holds netMu, as for a change of the client
+// subnet): a lookup that saw both would take its client's view number to
+// the other exits, where it names another exit or none (and a fork has
+// fewer views). What outlives a lookup, its fork's other views and probes,
+// runs on with the old exits and keeps nothing for the new ones (gen).
 func (r *Recursor) setLocality(c *LocalityConfig) {
 	old := r.loc.Load()
 	if c == nil || len(c.Exits) == 0 {
 		if old != nil {
-			r.loc.Store(nil)
+			r.swapLocality(nil)
 			old.close()
-			r.lsets.clear()
-			r.vdelegs.clear()
 		}
 		return
 	}
 	lc := old
 	if old == nil || !sameExits(exitConfigs(old), c.Exits) {
-		lc = &locState{runs: map[string]*forkRun{}}
+		lc = &locState{gen: r.locGen.Add(1), layout: locality.Layout(c.Exits), runs: map[string]*forkRun{}}
 		for i, x := range c.Exits {
 			e := &exitPath{view: i + 1, name: x.Name, ex: x, infra: newInfra()}
 			if x.IsHint() {
@@ -242,13 +252,31 @@ func (r *Recursor) setLocality(c *LocalityConfig) {
 	lc.fanout.setRate(max(c.FanoutQPS, 1))
 	lc.probes.setRate(probeRate)
 	if lc != old {
-		r.loc.Store(lc)
+		r.swapLocality(lc)
 		if old != nil {
 			old.close()
 		}
-		r.lsets.clear()
-		r.vdelegs.clear()
 	}
+}
+
+// swapLocality puts lc (nil: off) in place of the exits in use, once no
+// client's lookup is under them, and forgets what was kept per view.
+func (r *Recursor) swapLocality(lc *locState) {
+	r.netMu.Lock()
+	r.loc.Store(lc)
+	r.lsets.clear()
+	r.vdelegs.clear()
+	r.netMu.Unlock()
+}
+
+// locOf returns the exits whose views t's are (t.gen), or nil: locality is
+// off, or the exits were replaced since t began (its views are of no exits
+// in use).
+func (r *Recursor) locOf(t *task) *locState {
+	if lc := r.loc.Load(); lc != nil && lc.gen == t.gen {
+		return lc
+	}
+	return nil
 }
 
 func exitConfigs(lc *locState) []locality.Exit {
@@ -279,7 +307,7 @@ func (r *Recursor) pathFor(t *task, zone string, qtype uint16) *exitPath {
 	if t.view <= 0 {
 		return nil
 	}
-	lc := r.loc.Load()
+	lc := r.locOf(t) // (a view of exits since replaced: from here, kept nowhere)
 	if lc == nil || qtype == typeDS || qtype == typeDNSKEY {
 		return nil
 	}
@@ -297,11 +325,15 @@ func (r *Recursor) pathFor(t *task, zone string, qtype uint16) *exitPath {
 	return nil
 }
 
-// storeView is the view whose delegations a lookup keeps apart, or -1 for
-// the shared ones: those learned through an exit, or below a zone whose
-// answers vary, are kept apart.
+// storeView is the view whose delegations a lookup keeps apart, -1 for
+// the shared ones, or keepNone: those learned through an exit, or below a
+// zone whose answers vary, are kept apart; those of a view of exits since
+// replaced (or turned off) belong to no view there is now.
 func (r *Recursor) storeView(t *task, zone string) int {
 	lc := r.loc.Load()
+	if t.view >= 0 && (lc == nil || lc.gen != t.gen) {
+		return keepNone
+	}
 	if lc == nil {
 		return -1
 	}
@@ -320,6 +352,9 @@ func (r *Recursor) keepShared(zone string) bool {
 	lc := r.loc.Load()
 	return lc == nil || !lc.zones.marked(zone)
 }
+
+// keepNone: storeView's answer for what is to be kept nowhere.
+const keepNone = -2
 
 func vkey(zone string, view int) string { return zone + string([]byte{0xff, byte(view)}) }
 
@@ -641,6 +676,7 @@ func (a *answer) add(f *frag, validate bool) {
 
 // locEntry is a fork's answers, kept until the first of them expires.
 type locEntry struct {
+	gen   uint64  // the exits (locState.gen) whose views frags are
 	frags []*frag // by view; nil: that view's lookup failed or was not made
 	orig  uint32  // seconds it was kept for
 }
@@ -715,8 +751,8 @@ func (e *errFork) Error() string {
 // lookup.
 func (r *Recursor) lookupVaried(t *task, ans *answer, name string, qtype uint16, validate bool) bool {
 	le, exp, ok := r.lsets.get(tkey(name, qtype))
-	if !ok || !r.fresh(exp, le.orig, true) {
-		return false
+	if !ok || le.gen != t.gen || !r.fresh(exp, le.orig, true) {
+		return false // (kept for other exits: of no use for these views)
 	}
 	f := le.frag(t.clientView)
 	if f == nil {
@@ -731,8 +767,8 @@ func (r *Recursor) lookupVaried(t *task, ans *answer, name string, qtype uint16,
 // fork resolves the rest of the chain from name for every view at once (or
 // joins the fork already doing so), and gives the lookup its client's view.
 func (r *Recursor) fork(ctx context.Context, t *task, ans *answer, name string, qtype uint16, validate bool, zone string) (string, bool, error) {
-	lc := r.loc.Load()
-	if lc == nil { // turned off meanwhile: from here (no fork any more)
+	lc := r.locOf(t)
+	if lc == nil { // turned off (or other exits) meanwhile: from here, no fork
 		return r.stepAsk(ctx, t, ans, name, qtype, validate)
 	}
 	if t.trace != nil {
@@ -820,7 +856,7 @@ func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate b
 			ctx, cancel := context.WithTimeout(context.Background(), forkDeadline)
 			defer cancel()
 			tv := newTask()
-			tv.view = v
+			tv.view, tv.gen = v, lc.gen
 			a, err := r.resolve(ctx, tv, name, qtype, validate)
 			if err != nil {
 				run.errs[v] = err
@@ -845,6 +881,9 @@ func (r *Recursor) keepFork(lc *locState, key string, run *forkRun) {
 	if run.frags[0] == nil {
 		return // the server's own lookup failed: nothing for its clients
 	}
+	if r.loc.Load() != lc {
+		return // its exits were replaced (or turned off): nothing to keep or learn
+	}
 	for v := 1; v < len(run.frags); v++ {
 		if run.active[v] {
 			lc.exits[v-1].lookup(r, run.frags[v] != nil, r.now())
@@ -861,7 +900,7 @@ func (r *Recursor) keepFork(lc *locState, key string, run *forkRun) {
 	}
 	now := r.now()
 	if exp.After(now) {
-		le := &locEntry{frags: make([]*frag, len(run.frags)), orig: uint32(exp.Sub(now) / time.Second)}
+		le := &locEntry{gen: lc.gen, frags: make([]*frag, len(run.frags)), orig: uint32(exp.Sub(now) / time.Second)}
 		for v, f := range run.frags {
 			if f != nil {
 				le.frags[v] = f.clamp(exp)
@@ -899,12 +938,8 @@ func chainPrefixes(f *frag) map[netip.Prefix]bool {
 	return p
 }
 
-// variants builds the response for every view whose part is known.
-func (r *Recursor) variants(q *m.Query, flags uint16, s *splice, dnssec, validate bool) [][]byte {
-	lc := r.loc.Load()
-	if lc == nil {
-		return nil
-	}
+// variants builds the response for every view of lc whose part is known.
+func (r *Recursor) variants(lc *locState, q *m.Query, flags uint16, s *splice, dnssec, validate bool) [][]byte {
 	out := make([][]byte, len(lc.exits)+1)
 	for v := range out {
 		f, _ := s.fragFor(v)
@@ -980,6 +1015,10 @@ func (r *Recursor) traceFork(ctx context.Context, t *task, lc *locState, ans *an
 
 // ErrNoExit: no exit by that name.
 var ErrNoExit = errors.New("no such exit")
+
+// errExitReplaced: the exits changed (or locality was turned off) between
+// picking an exit and asking through it.
+var errExitReplaced = errors.New("the exits were replaced meanwhile")
 
 // ExchangeExit answers msg as asked from exit (by name): every zone below
 // the top-level domains is asked through it, and the answer is neither

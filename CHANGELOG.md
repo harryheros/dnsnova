@@ -4,6 +4,39 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.1 (2026-11-30)
+
+**Exits that change while in use.** With private locality on, changing
+the exits while clients were being answered could crash the server, and
+could leave clients with another exit's answers until they expired. A
+change of exits now takes effect between lookups. Nothing to change on
+upgrade.
+
+### Fixed
+
+- **A change of exits no longer crashes the server.** A client of an exit
+  past the end of the new list (an exit removed, or fewer of them) whose
+  lookup was under way when `locality.exits` changed crashed the server:
+  its view number was taken to the new exits, which had no such view. A
+  change of exits, or turning private locality off, now waits for the
+  lookups under the old exits, as a change of the client subnet already
+  did, at most as long as the slowest of them. (Since 1.9.0.)
+- **Answers stay with their exits.** The other places of a lookup made for
+  every place go on after their client is answered. What they found after
+  the exits changed was kept for the new exits' views by number: when
+  exits changed order, a client could get another exit's answer, or be
+  sent to name servers near another exit, until it expired. It is now kept
+  for no one, and they no longer ask through the new exits. The answers
+  kept for each place in the answer cache follow the same rule: a lookup
+  made while the exits change is answered as from the server itself, for
+  its client only. (Since 1.9.0.)
+- **Measurements through an exit being replaced** (`locality.measure_path`)
+  now get SERVFAIL, instead of going through whichever exit took its view
+  number, or from the server; a trace through an exit keeps to it. (Since
+  1.9.0.)
+- An exit no longer in use no longer opens sockets for lookups still
+  asking through it, which nothing closed. (Since 1.9.0.)
+
 ## 2.2.0 (2026-11-29)
 
 **EDNS Client Subnet with each client's own network.** ECS can now send

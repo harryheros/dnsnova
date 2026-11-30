@@ -114,7 +114,7 @@ func (r *Recursor) closestDeleg(ctx context.Context, t *task, qname string, qtyp
 	}
 	now := r.now()
 	view := -1
-	lc := r.loc.Load()
+	lc := r.locOf(t)
 	if lc != nil && t.view >= 0 {
 		view = t.view // its own delegations first (private locality)
 	}
@@ -179,8 +179,8 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 			sendName, sendType = ancestorAt(qname, labelCount(known)+1), m.TypeA
 			steps++
 		}
-		if qtype != typeDS && qtype != typeDNSKEY && r.forkable(t) {
-			if zone, ok := r.loc.Load().zones.markedAt(d.zone); ok {
+		if lc := r.locOf(t); lc != nil && qtype != typeDS && qtype != typeDNSKEY && r.forkable(t) {
+			if zone, ok := lc.zones.markedAt(d.zone); ok {
 				// answers vary from here down: the rest is resolved for
 				// every view (fork)
 				return nil, &errFork{zone: zone}
@@ -214,7 +214,7 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				// learned through an exit, or below a zone whose answers
 				// vary: kept for this view only
 				r.vdelegs.set(vkey(child.zone, v), child, r.now().Add(time.Duration(min(max(ttl, 5), 86400))*time.Second))
-			} else if !t.private || msg.scope == 0 {
+			} else if v == -1 && (!t.private || msg.scope == 0) {
 				// (a referral made for one client's network is that
 				// lookup's alone)
 				r.storeDeleg(child, ttl)

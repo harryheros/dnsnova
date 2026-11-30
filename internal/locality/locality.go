@@ -268,6 +268,7 @@ const ServerName = "server"
 // exit Exits[i-1]. It is safe for concurrent use.
 type Mapper struct {
 	exits     []Exit
+	layout    string // Layout(exits)
 	byCountry map[string]int
 	nets      []netView // narrowest first
 	countries *atomic.Pointer[Countries]
@@ -281,7 +282,7 @@ type netView struct {
 
 // NewMapper returns a Mapper for exits (as ParseExits returns them).
 func NewMapper(exits []Exit) *Mapper {
-	m := &Mapper{exits: exits, byCountry: map[string]int{}, Report: &Report{}, countries: new(atomic.Pointer[Countries])}
+	m := &Mapper{exits: exits, layout: Layout(exits), byCountry: map[string]int{}, Report: &Report{}, countries: new(atomic.Pointer[Countries])}
 	for i, x := range exits {
 		for _, cc := range x.Countries {
 			m.byCountry[cc] = i + 1
@@ -301,15 +302,23 @@ func (m *Mapper) Exits() []Exit { return m.exits }
 func (m *Mapper) Views() int { return len(m.exits) + 1 }
 
 // Signature identifies the views: the same exits in the same order give
-// the same signature, so answers kept per view still belong to them.
+// the same signature, so answers kept per view still belong to them. It is
+// Layout(m.Exits()).
 func (m *Mapper) Signature() string {
 	if m == nil {
 		return ""
 	}
-	names := make([]string, len(m.exits))
-	for i, x := range m.exits {
+	return m.layout
+}
+
+// Layout identifies the views of exits: their names in view order (a hint
+// exit's with its network: another network, other answers). A view number
+// means a particular exit only with the layout it was taken from.
+func Layout(exits []Exit) string {
+	names := make([]string, len(exits))
+	for i, x := range exits {
 		names[i] = x.Name
-		if x.IsHint() { // another network: other answers
+		if x.IsHint() {
 			names[i] += "=" + x.Hint.String()
 		}
 	}
@@ -392,28 +401,23 @@ func (m *Mapper) Country(a netip.Addr) string {
 
 // ---- how a lookup carries its view, and returns every view's answer ----
 
-type viewKey struct{}
-
-// WithView returns ctx for a lookup made for a client in view v.
-func WithView(ctx context.Context, v int) context.Context {
-	return context.WithValue(ctx, viewKey{}, v)
-}
-
-// ViewFrom returns the view a lookup is for: 0 (the server) by default.
-func ViewFrom(ctx context.Context) int {
-	if v, ok := ctx.Value(viewKey{}).(int); ok {
-		return v
-	}
-	return 0
-}
-
-// Variants collects the answers for every view when a lookup's answer
-// depends on where it was asked from: Resps[v] is the answer for view v,
-// nil for a view whose answer is not known yet. Nil Resps: the answer is
-// the same for everyone.
+// Variants is a lookup made for a client in View, a view of the exits
+// Layout names (Mapper.Signature), and collects the answers for every view
+// when the answer depends on where it was asked from: Resps[v] is the
+// answer for view v, nil for a view whose answer is not known yet. Nil
+// Resps: the answer is the same for everyone.
+//
+// The recursion gives the answers only for the views of Layout. When its
+// exits are others (the settings are changing), it answers as the server
+// itself and discards the lookup: that answer is the client's alone, and
+// is not to be kept for anyone.
 type Variants struct {
-	mu    sync.Mutex
-	Resps [][]byte
+	View   int
+	Layout string
+
+	mu        sync.Mutex
+	Resps     [][]byte
+	discarded bool
 }
 
 // Set records the answers (called by the recursion).
@@ -428,6 +432,20 @@ func (x *Variants) Get() [][]byte {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	return x.Resps
+}
+
+// Discard marks the answer as not to be kept (called by the recursion).
+func (x *Variants) Discard() {
+	x.mu.Lock()
+	x.Resps, x.discarded = nil, true
+	x.mu.Unlock()
+}
+
+// Discarded reports whether the answer is not to be kept.
+func (x *Variants) Discarded() bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return x.discarded
 }
 
 type variantsKey struct{}

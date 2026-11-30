@@ -41,7 +41,12 @@ type sockPool struct {
 	// them into its tunnel. A family without one is not used.
 	exit  bool
 	local [2]netip.Addr
+	// closed: an exit no longer used (closeAll); what was still asking
+	// through it gets errExitClosed rather than sockets nothing would close
+	closed bool
 }
+
+var errExitClosed = errors.New("the exit is no longer used")
 
 // errNoFamily: an exit without a source address of the server's family.
 var errNoFamily = errors.New("the exit has no source address of this family")
@@ -85,6 +90,10 @@ func (p *sockPool) get(addr netip.AddrPort, q []byte) (*psock, *waiter, error) {
 	for attempt := 0; attempt < 4; attempt++ {
 		i := rand.IntN(poolSize)
 		p.mu.Lock()
+		if p.closed {
+			p.mu.Unlock()
+			return nil, nil, errExitClosed
+		}
 		s := p.slots[fam][i]
 		if s == nil || s.uses >= sockUses || now.Sub(s.born) > sockAge {
 			if s != nil {
@@ -129,6 +138,7 @@ func (p *sockPool) get(addr netip.AddrPort, q []byte) (*psock, *waiter, error) {
 func (p *sockPool) closeAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.closed = true
 	for f := range p.slots {
 		for i, s := range p.slots[f] {
 			if s != nil {

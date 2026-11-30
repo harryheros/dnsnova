@@ -226,17 +226,33 @@ func TestMapperNetworkWinsOverCountry(t *testing.T) {
 
 func TestContextCarriesViewAndVariants(t *testing.T) {
 	ctx := context.Background()
-	if ViewFrom(ctx) != 0 || VariantsFrom(ctx) != nil {
+	if VariantsFrom(ctx) != nil {
 		t.Fatal("defaults")
 	}
-	x := &Variants{}
-	ctx = WithVariants(WithView(ctx, 2), x)
-	if ViewFrom(ctx) != 2 || VariantsFrom(ctx) != x {
+	x := &Variants{View: 2, Layout: "exit-a exit-b"}
+	ctx = WithVariants(ctx, x)
+	if VariantsFrom(ctx) != x {
 		t.Fatal("not carried")
 	}
 	x.Set([][]byte{{1}, nil})
-	if got := x.Get(); len(got) != 2 || got[1] != nil {
+	if got := x.Get(); len(got) != 2 || got[1] != nil || x.Discarded() {
 		t.Fatal("variants")
+	}
+	x.Discard()
+	if x.Get() != nil || !x.Discarded() {
+		t.Fatal("discarded: nothing to keep")
+	}
+}
+
+// The recursion and the resolver name the views alike: Layout is what the
+// resolver's Mapper is made with.
+func TestLayoutIsTheSignature(t *testing.T) {
+	exits, _ := ParseExits([]string{"exit-a 10.66.1.2 XA", "hint-b ecs:45.67.89.0/24 XB"})
+	if got, want := Layout(exits), NewMapper(exits).Signature(); got != want || got != "exit-a hint-b=45.67.89.0/24" {
+		t.Fatalf("Layout %q, Signature %q", got, want)
+	}
+	if (*Mapper)(nil).Signature() != "" || Layout(nil) != "" {
+		t.Fatal("off: no views")
 	}
 }
 

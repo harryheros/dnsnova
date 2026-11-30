@@ -61,3 +61,29 @@ func BenchmarkExchangeCached(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkExchangeLocality is BenchmarkExchangeCached with private
+// locality on, for a client of an exit: a name the same everywhere, and one
+// whose answers vary (each view's kept from a fork).
+func BenchmarkExchangeLocality(b *testing.B) {
+	for _, name := range []string{"www.example.com", "site.example.com"} {
+		b.Run(name, func(b *testing.B) {
+			g := locNet()
+			r := newGeo(&testing.T{}, g, nil)
+			mark(r, "cdn.net")
+			q := buildQuery(1, dotted(name), 1, true, nil)
+			q[2] |= 1
+			if _, err := r.Exchange(viewCtx(context.Background(), r, 1), q); err != nil {
+				b.Fatal(err)
+			}
+			time.Sleep(50 * time.Millisecond) // (the fork's other views done and kept)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := r.Exchange(viewCtx(context.Background(), r, 1), q); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
