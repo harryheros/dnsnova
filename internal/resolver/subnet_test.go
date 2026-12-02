@@ -260,6 +260,71 @@ func TestClientNetworkFailures(t *testing.T) {
 	}
 }
 
+// waitAsked waits for the upstream to have been asked n times in all (a
+// refresh in the background).
+func waitAsked(t *testing.T, up *geoUpstream, n int) {
+	t.Helper()
+	for i := 0; i < 400 && len(up.sent()) < n; i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := len(up.sent()); got < n {
+		t.Fatalf("upstream asked %d times, want %d", got, n)
+	}
+}
+
+// TestClientNetworkServeStale: with each client's own network, an
+// upstream that stops answering still leaves the answer served stale, as
+// without (RFC 8767). Through 2.2.3 the failure was kept for the client's
+// network, ahead of the answer for everyone: that client got SERVFAIL, and
+// once the failure expired it still came first, so the answer was never
+// served stale to that network again.
+func TestClientNetworkServeStale(t *testing.T) {
+	r, up, c := newSubnetTest(t, 0) // answers for everyone (scope 0)
+	const client = "45.67.89.10"
+	if _, _, st := askFrom(t, r, "geo.test", client, nil); st != "miss" {
+		t.Fatal(st)
+	}
+	c.add(301 * time.Second) // expired (TTL 300), well within serve stale
+	up.fail = true
+	if a, _, st := askFrom(t, r, "geo.test", client, nil); st != "stale" || a != "45.67.89.1" {
+		t.Fatalf("expired: %s %s", a, st)
+	}
+	waitAsked(t, up, 2) // the refresh, which failed
+	time.Sleep(20 * time.Millisecond)
+	for i, step := range []time.Duration{0, FailTTL * time.Second, time.Minute} {
+		c.add(step)
+		if a, _, st := askFrom(t, r, "geo.test", client, nil); st != "stale" || a != "45.67.89.1" {
+			t.Fatalf("ask %d after the refresh failed (+%v): %s %s, want the answer served stale", i, step, a, st)
+		}
+	}
+	if a, _, st := askFrom(t, r, "geo.test", "46.1.1.1", nil); st != "stale" || a != "45.67.89.1" {
+		t.Fatalf("another network: %s %s", a, st)
+	}
+}
+
+// TestClientNetworkFailureThenAnswer: a failure kept for a client's network
+// (nothing to serve stale then) does not hide the answer for everyone that
+// comes later, fresh or stale.
+func TestClientNetworkFailureThenAnswer(t *testing.T) {
+	r, up, c := newSubnetTest(t, 0)
+	up.fail = true
+	if _, _, st := askFrom(t, r, "geo.test", "45.67.89.10", nil); st != "servfail" {
+		t.Fatal(st)
+	}
+	up.fail = false
+	if a, _, st := askFrom(t, r, "geo.test", "46.1.1.1", nil); st != "miss" || a != "46.1.1.1" {
+		t.Fatalf("another network: %s %s", a, st) // kept for everyone (scope 0)
+	}
+	if a, _, st := askFrom(t, r, "geo.test", "45.67.89.10", nil); st != "hit" || a != "46.1.1.1" {
+		t.Fatalf("the failed network, its failure still fresh: %s %s, want the fresh answer for everyone", a, st)
+	}
+	c.add(301 * time.Second)
+	up.fail = true
+	if a, _, st := askFrom(t, r, "geo.test", "45.67.89.10", nil); st != "stale" || a != "46.1.1.1" {
+		t.Fatalf("the failed network, answer expired: %s %s, want it served stale", a, st)
+	}
+}
+
 // TestClientNetworkSettings: turning it on, off, or changing the lengths
 // clears the cache; what is saved to disk is only what serves everyone,
 // and a file saved for another setting is not loaded.

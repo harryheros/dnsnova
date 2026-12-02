@@ -4,6 +4,37 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.4 (2026-12-03)
+
+**Lookups no longer queue on HTTP/3 and DoQ.** A browser using DoH over
+HTTP/3 from far away could see DNS errors while the server counted none.
+Nothing to change on upgrade.
+
+### Fixed
+
+- **One DoQ or HTTP/3 connection carried about 16 queries per round
+  trip.** It could have only `limits.tcp_pipeline` (16) queries in flight,
+  and a client learns that one has been answered and its stream freed only
+  a round trip later, so however fast the server answered, a connection
+  carried about 16 queries per round trip: some 25 a second at 300 ms. A
+  browser opening a page sends dozens of lookups at once over its one
+  connection; the last ones waited seconds, and the browser gave up on
+  them with a DNS error. The server counted no error: each query reached
+  it late, and was answered at once. A DoQ or HTTP/3 connection may now
+  have 250 queries in flight, as DoH over HTTP/2 always could: in a test
+  with a 200 ms round trip, 100 queries sent at once were answered in
+  2.6 seconds before, in one round trip now. `limits.tcp_pipeline` still
+  sets the queries processed at once on a TCP or DoT connection, and
+  clients are still held to their query rates. (Since 1.0.0.)
+- **Serve stale with a client subnet per client network.** With
+  `ecs.client_networks`, a lookup that failed for a client's network was
+  kept for 2 seconds and hid the older answer still held for the shared
+  name, so those clients got SERVFAIL where serve stale (RFC 8767) should
+  have given them that answer; and a failure could be stored over an
+  answer that serve stale could still use. A fresh answer comes first,
+  then one within the serve-stale window, then a fresh failure. (Since
+  2.2.0.)
+
 ## 2.2.3 (2026-11-30)
 
 **Charts drawn closer to the figures, and an even overview.** Nothing to

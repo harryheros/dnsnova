@@ -2845,7 +2845,7 @@ const SETTINGS = {
         { key: "limits.tcp_connections", adv: true, label: "Maximum TCP connections", type: "number", help: "Open TCP, DoT, and DoH connections at most; each phone using DoT keeps one open. About 25 KB of memory each." },
         { key: "limits.client_connections", adv: true, label: "Connections per client", type: "number", help: "Open connections from one IPv4 address or IPv6 /56 at most, across every protocol (0: no limit)." },
         { key: "limits.quic_connections", adv: true, label: "Maximum QUIC connections", type: "number", help: "Open DoQ and HTTP/3 connections at most. About 70 KB of memory each." },
-        { key: "limits.tcp_pipeline", adv: true, label: "Pipelined queries per connection", type: "number", help: "Queries processed concurrently on one TCP, DoT, DoQ, or HTTP/3 connection." },
+        { key: "limits.tcp_pipeline", adv: true, label: "Pipelined queries per connection", type: "number", help: "Queries processed concurrently on one TCP or DoT connection. A DoQ or HTTP/3 connection, like DoH over HTTP/2, may have 250 in flight." },
         { key: "limits.tcp_idle_timeout", adv: true, label: "Idle connection timeout", type: "text", help: "Such as 10s; applies to QUIC connections too." },
         { key: "limits.udp_max_size", adv: true, label: "Maximum UDP response size", type: "number", help: "Bytes (512 to 4096). Larger responses are truncated so clients retry over TCP; 1232 avoids IP fragmentation." },
         { key: "limits.upstream_concurrency", adv: true, label: "Outstanding upstream queries", type: "number", help: "Queries waiting on upstream resolvers or authoritative name servers at most." },

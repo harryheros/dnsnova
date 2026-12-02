@@ -84,11 +84,21 @@ func (s *Server) listenQUIC(addr string, tlsConf *tls.Config) (*quicListener, er
 	return l, nil
 }
 
+// quicStreams is how many queries one DoQ or HTTP/3 connection may have in
+// flight: 250, as for DoH over HTTP/2 (Go's default). A client learns that a
+// stream has been freed only a round trip later, so limits.tcp_pipeline (16),
+// used here up to 2.2.3, held one connection to about 16 queries per round
+// trip, whatever the server's speed: 25 a second at 300 ms. A browser opening
+// a page sends dozens of lookups at once, and the last ones waited past its
+// timeout. Clients and networks are still held to their query rates.
+const quicStreams = 250
+
 // quicConfig returns the QUIC parameters for new connections.
 func (s *Server) quicConfig(st *state) *quic.Config {
-	idle, streams := 10*time.Second, int64(16)
+	idle, streams := 10*time.Second, int64(quicStreams)
 	if st != nil {
-		idle, streams = st.cfg.Limits.TCPIdleTimeout, int64(st.cfg.Limits.TCPPipeline)
+		idle = st.cfg.Limits.TCPIdleTimeout
+		streams = max(streams, int64(st.cfg.Limits.TCPPipeline))
 	}
 	return &quic.Config{
 		Allow0RTT:             false,

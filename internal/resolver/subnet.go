@@ -147,28 +147,50 @@ func (c *cache) candidates(key string, cn *clientNet) []string {
 	return append(out, key)
 }
 
-// lookup returns the cached answer for the client: the first fresh one of
-// its candidates, else the first there is (to be served stale), and the
-// key it is under.
-func (c *cache) lookup(key string, cn *clientNet, now time.Time) (*entry, string) {
+// lookup returns the cached answer for the client, and the key it is
+// under: the first fresh answer of its candidates; else the first that can
+// be served stale (within serveStale of its expiry); else a failure still
+// fresh; else the first entry there is.
+//
+// A failure kept for the client's network must not come before an answer
+// for a wider one: through 2.2.3 it did, so after one upstream hiccup the
+// client got SERVFAIL where the answer would have been served stale, and
+// the expired failure kept coming first, which turned serving stale off
+// for that network and name (RFC 8767: an answer served stale is better
+// than an error).
+func (c *cache) lookup(key string, cn *clientNet, now time.Time, serveStale time.Duration) (*entry, string) {
 	if cn == nil {
 		return c.get(key), key
 	}
-	var first *entry
-	fkey := key
+	var stale, failed, first *entry
+	skey, fkey, firstKey := key, key, key
 	for _, k := range c.candidates(key, cn) {
 		e := c.get(k)
 		if e == nil {
 			continue
 		}
-		if now.Before(e.expire) {
+		fresh := now.Before(e.expire)
+		switch {
+		case fresh && !e.failure:
 			return e, k
+		case fresh:
+			if failed == nil {
+				failed, fkey = e, k
+			}
+		case !e.failure && stale == nil && now.Before(e.expire.Add(serveStale)):
+			stale, skey = e, k
 		}
 		if first == nil {
-			first, fkey = e, k
+			first, firstKey = e, k
 		}
 	}
-	return first, fkey
+	switch {
+	case stale != nil:
+		return stale, skey
+	case failed != nil:
+		return failed, fkey
+	}
+	return first, firstKey
 }
 
 // slotFor returns the key an answer fetched for the client is kept under,

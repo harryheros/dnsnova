@@ -261,7 +261,7 @@ quic_connections = 3000     # DoQ and HTTP/3; above half of it, new clients
                             # must first prove their address (QUIC Retry)
 client_connections = 100    # open connections per address (IPv4, or IPv6 /56),
                             # all protocols together; 0 = no limit
-tcp_pipeline = 16           # concurrent queries per TCP, DoT, DoQ or HTTP/3 connection
+tcp_pipeline = 16           # concurrent queries per TCP or DoT connection (DoQ, HTTP/3: 250)
 tcp_idle_timeout = "10s"    # also the idle timeout of QUIC connections
 udp_max_size = 1232
 rrl_rate = 20               # identical UDP responses per second per network

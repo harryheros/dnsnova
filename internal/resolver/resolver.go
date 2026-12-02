@@ -288,7 +288,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		}
 		f.cn = &cn
 	}
-	e, ekey := r.cache.lookup(key, f.cn, now)
+	e, ekey := r.cache.lookup(key, f.cn, now, s.ServeStale)
 	if e != nil {
 		e.touch()
 	}
@@ -601,17 +601,25 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 		e.addVariants(vars.Get(), q, view, s)
 	}
 	key := q.CacheKey()
+	if e.failure && s.ServeStale > 0 {
+		// An answer that can still be served stale is better than SERVFAIL.
+		// With each client's own network, the answer the client is served
+		// may be kept for a wider network than the failure would be.
+		old := r.cache.get(key)
+		if cn != nil && fwd == nil {
+			old, _ = r.cache.lookup(key, cn, e.stored, s.ServeStale)
+		}
+		if old != nil && !old.failure && e.stored.Before(old.expire.Add(s.ServeStale)) {
+			e.cacheable = false
+		}
+	}
 	if cn != nil && fwd == nil {
 		if e.failure && ecs != nil {
 			scope = cn.p.Bits() // nothing says how far a failure holds: this network's alone
 		}
 		e.scope = scope
-		key = r.cache.slotFor(key, cn, scope, e.expire)
-	}
-	if e.failure && s.ServeStale > 0 {
-		// An answer that can still be served stale is better than SERVFAIL.
-		if old := r.cache.get(key); old != nil && !old.failure && e.stored.Before(old.expire.Add(s.ServeStale)) {
-			e.cacheable = false
+		if e.cacheable {
+			key = r.cache.slotFor(key, cn, scope, e.expire)
 		}
 	}
 	if e.cacheable {
