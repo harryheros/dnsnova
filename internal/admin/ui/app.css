@@ -92,6 +92,9 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; }
+/* Safari on phones enlarges text in blocks it finds too wide, such as a
+   table wider than the screen: no. */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body { min-height: 100vh; background: var(--page); background-color: var(--bg); background-attachment: fixed; color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -100,8 +103,15 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .main:focus, .main:focus-visible { outline: none; }
 h1 { margin: 0; font-size: 24px; font-weight: 650; letter-spacing: -0.015em; }
 h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.mono, code, kbd, pre { font-family: var(--mono); }
-.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+/* Names, addresses and typed values are in the interface's own font, with
+   figures of equal width: in a monospaced font "." and "i" take the width of
+   "m", so domain names looked spaced out and larger than the text around
+   them. Code, keys and the configuration file stay monospaced. */
+.mono { font-family: var(--sans); font-variant-numeric: tabular-nums; }
+code, kbd, pre { font-family: var(--mono); }
+.wrapany { overflow-wrap: anywhere; }
+td.head.mono { overflow-wrap: anywhere; } /* a name heading a row */
+.num { font-family: var(--sans); font-variant-numeric: tabular-nums; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .ok { color: var(--ok); } .warn { color: var(--warn); } .err { color: var(--err); }
@@ -224,9 +234,8 @@ input[type=text], input[type=password], input[type=email], input[type=number], m
 :root[data-theme="dark"] input[type=text], :root[data-theme="dark"] input[type=password], :root[data-theme="dark"] input[type=email], :root[data-theme="dark"] input[type=number], :root[data-theme="dark"] main input[type=search], :root[data-theme="dark"] select, :root[data-theme="dark"] textarea { background: rgba(4, 12, 30, 0.7); }
 input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--soft); outline: none; }
 select option { background: var(--solid); color: var(--text); }
-textarea { padding: 9px 12px; min-height: 88px; resize: vertical; font-family: var(--mono); font-size: 13px; line-height: 1.55; }
-textarea.file { max-width: none; min-height: 420px; }
-input.mono { font-family: var(--mono); font-size: 13px; }
+textarea { padding: 9px 12px; min-height: 88px; resize: vertical; line-height: 1.55; }
+textarea.file { max-width: none; min-height: 420px; font-family: var(--mono); font-size: 13px; }
 input[aria-invalid="true"], textarea[aria-invalid="true"], select[aria-invalid="true"] { border-color: var(--err); }
 .switch { flex: none; width: 46px; height: 26px; border-radius: 13px; border: 1px solid var(--border); padding: 2px; cursor: pointer; background: var(--off); display: flex; justify-content: flex-start; transition: background-color 150ms ease; }
 .switch::after { content: ""; width: 20px; height: 20px; border-radius: 10px; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); }
@@ -738,7 +747,7 @@ details.adv[open] > summary .advnames { display: none; }
   table.stack tr:first-child { border-top: 0; }
   table.stack td { display: flex; justify-content: space-between; gap: 12px; border: 0; padding: 3px 0; text-align: right; }
   table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 12px; text-align: left; font-family: var(--sans); }
-  table.stack td.head { order: -1; justify-content: flex-start; font-weight: 600; padding-bottom: 6px; }
+  table.stack td.head { order: -1; justify-content: flex-start; font-weight: 600; padding-bottom: 6px; overflow-wrap: anywhere; }
   table.stack td.head::before { content: none; }
 }
 
@@ -790,4 +799,33 @@ th.gap, td.gap { padding-left: 28px; }
 .qlbar { align-items: center; gap: 8px; }
 .qlbar .grow { flex: 1 1 auto; }
 .pick { cursor: pointer; border-bottom: 1px dotted transparent; }
+
+/* Query log and new domains: a long name is cut short instead of widening
+   the table past the screen, losing its start rather than its end (see
+   nameLine). On phones each row is a list entry instead (td.qcard): the
+   name, then the answer with the time on the right, then who asked with
+   how long it took, every row in the same places. */
+.qlog th, .qlog td { white-space: nowrap; }
+.qlog td.qname { max-width: 0; width: 100%; }
+.qn-row { display: flex; align-items: baseline; min-width: 0; }
+.qn { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.qn > span { unicode-bidi: isolate; }
+.qlog td.qcard { display: none; }
+@media (max-width: 640px) {
+  .qlog thead { display: none; }
+  .qlog, .qlog tbody { display: block; width: 100%; } /* sized by the card, not by the longest name */
+  .qlog tr { display: block; padding: 11px 0; border-top: 1px solid var(--hairline); }
+  .qlog tbody tr:first-child { border-top: 0; }
+  .qlog td { display: none; }
+  .qlog td.qcard { display: block; padding: 0; border: 0; white-space: normal; }
+  .qc-name { font-size: 14.5px; line-height: 1.35; }
+  .qc-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 4px; font-size: 13px; }
+  .qc-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
+  .qc-line > :last-child { flex: none; }
+  .qc-line > .num { color: var(--muted); font-size: 12.5px; }
+  .qc-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+  .qc-sub .btn.small { min-height: 28px; padding: 0 10px; }
+  .qc-act { margin-top: 6px; }
+  .qc-act .btn.link.small { margin: 0 16px 0 0; }
+}
 .pick:hover { color: var(--accent); border-bottom-color: currentColor; }

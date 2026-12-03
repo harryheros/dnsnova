@@ -2001,14 +2001,14 @@ function traceView(r) {
       h("tbody", null, r.views.map((v) => h("tr", null,
         h("td", { class: "mono head" }, v.via === "server" ? "this server" : v.via),
         h("td", { class: "small muted", "data-label": "Clients" }, v.via === "server" ? "all others" : serves[v.via] || ""),
-        h("td", { class: "mono small", "data-label": "Answer", style: { whiteSpace: "normal" } }, v.error ? h("span", { class: "err" }, v.error) : (v.answers || []).length ? v.answers.map((a) => h("div", null, a)) : (v.rcode || "")))))))) : null;
+        h("td", { class: "mono small wrapany", "data-label": "Answer", style: { whiteSpace: "normal" } }, v.error ? h("span", { class: "err" }, v.error) : (v.answers || []).length ? v.answers.map((a) => h("div", null, a)) : (v.rcode || "")))))))) : null;
   const via = (r.steps || []).some((s) => s.via);
   const rows = (r.steps || []).map((s) => h("tr", null,
     h("td", { class: "r num muted", "data-label": "At" }, fmt.ms(s.ms) + " ms"),
     h("td", { "data-label": "Step", style: { paddingLeft: 12 + 18 * s.depth + "px" } }, h("strong", null, kindLabel[s.kind] || s.kind),
       s.zone ? h("span", { class: "muted small" }, " " + s.zone) : null),
     h("td", { class: "mono small", "data-label": "Server" }, s.server || "", via && s.via ? h("div", { class: "muted" }, "via " + (s.via === "server" ? "this server" : s.via)) : null),
-    h("td", { class: "mono small", "data-label": "Question" }, s.name ? `${s.name} ${s.type || ""}` : ""),
+    h("td", { class: "mono small wrapany", "data-label": "Question" }, s.name ? `${s.name} ${s.type || ""}` : ""),
     h("td", { "data-label": "Outcome", style: { whiteSpace: "normal" } }, s.dnssec ? [secPill(secOf(s.dnssec, s.why)), " "] : null, s.result,
       s.why ? h("div", { class: "small muted" }, s.why) : null),
     h("td", { class: "r num", "data-label": "Time" }, s.rtt_ms ? fmt.ms(s.rtt_ms) + " ms" : "")));
@@ -2195,7 +2195,7 @@ function dnssecPage(main) {
           h("p", { class: "small muted" }, "Names whose answers failed the DNSSEC check (clients got SERVFAIL). Usually the owner broke it: expired signatures, a failed key rollover. Several unrelated domains at once can mean answers are tampered with on the way. No client addresses are kept.")),
         h("section", { class: "card" }, h("h2", null, "Domains not validated"),
           d.negative_trust_anchors.length ? h("div", { class: "tablewrap" }, h("table", null, h("tbody", null, d.negative_trust_anchors.map((n) => h("tr", null,
-            h("td", { class: "mono" }, n),
+            h("td", { class: "mono wrapany" }, n),
             h("td", { class: "r" }, h("button", { type: "button", class: "btn small", onclick: async () => {
               try { await setList("recursion.negative_trust_anchors", (cur) => cur.filter((x) => x !== n)); toast(`${n}: validated again`); load(); } catch (e) { toast(e.message, "err"); }
             } }, "Validate again")))))))
@@ -2299,9 +2299,9 @@ function lookupTable(results) {
   return h("div", { class: "tablewrap" }, h("table", null,
     h("thead", null, h("tr", null, h("th", { scope: "col" }, "Upstream"), h("th", { scope: "col" }, "Result"), h("th", { scope: "col", class: "r" }, "Time"))),
     h("tbody", null, results.map((r) => h("tr", null,
-      h("td", { class: "mono small" }, r.upstream),
+      h("td", { class: "mono small wrapany" }, r.upstream),
       h("td", null, r.error ? h("span", { class: "err" }, r.error)
-        : [h("strong", { class: r.rcode === "NOERROR" ? "ok" : "warn" }, r.rcode), (r.answers || []).length ? h("div", { class: "mono small" }, r.answers.map((a) => h("div", null, a))) : h("div", { class: "small muted" }, "no records")]),
+        : [h("strong", { class: r.rcode === "NOERROR" ? "ok" : "warn" }, r.rcode), (r.answers || []).length ? h("div", { class: "mono small wrapany" }, r.answers.map((a) => h("div", null, a))) : h("div", { class: "small muted" }, "no records")]),
       h("td", { class: "r num" }, r.error && !r.ms ? "–" : fmt.ms(r.ms) + " ms"))))));
 }
 
@@ -2362,6 +2362,14 @@ function qlTSV(entries) {
     q.ms ? Number(q.ms.toFixed(2)) : 0, q.filtered ? "yes" : "", q.group || ""].map(clean).join("\t"))].join("\n") + "\n";
 }
 
+// nameLine shows a domain name on one line. A name too long for it loses
+// its start, not its end ("…minerva.devices.a2z.com"): the end says whose
+// it is, and names that long are mostly generated ones nobody reads. The
+// whole name is in the tooltip, and in the filter after a click on it.
+function nameLine(name, el, extra) {
+  return h("div", { class: "qn-row" }, h("span", { class: "qn", title: name }, h("span", { dir: "ltr" }, el ?? name)), extra);
+}
+
 // qlTable shows query records; withDate adds the date (for the archive).
 // With pick, a click on a client or a domain filters by it (not when the
 // click ends a text selection).
@@ -2370,17 +2378,34 @@ function qlTable(entries, withDate, pick) {
   const pickable = (v, kind) => pick ? h("span", {
     class: "pick", title: `Show only this ${kind}`, onclick: () => { const sel = getSelection(); if (!sel || sel.isCollapsed) pick(v, kind); },
   }, v) : v;
-  return h("div", { class: "tablewrap" }, h("table", null,
+  const rcodeCls = (q) => q.rcode === "NOERROR" ? "" : "warn";
+  const sourceCls = (q) => q.source.startsWith("blocked") ? "warn" : "muted";
+  const ms = (q) => (q.ms ? fmt.ms(q.ms) : "<0.1") + " ms";
+  const isNew = (q) => q.new_domain ? h("span", { class: "tag warn", title: "The first lookup of this domain here" }, "new") : null;
+  const actions = (q) => [
+    q.source === "blocked" ? h("button", { type: "button", class: "btn link small", title: "Add " + q.name + " to the filter allowlist", onclick: () => allowDomain(q.name).catch((e) => toast(e.message, "err")) }, "Add to filter allowlist") : null,
+    q.source === "blocked (rebinding)" ? h("button", { type: "button", class: "btn link small", title: `Let ${q.name} resolve to addresses in this network (a public name for a device here)`, onclick: () => allowPrivate(q.name).catch((e) => toast(e.message, "err")) }, "Allow private-address responses") : null,
+  ].filter(Boolean);
+  return h("div", { class: "tablewrap" }, h("table", { class: "qlog" },
     h("thead", null, h("tr", null, ["Time", "Client", "Protocol", "Query name", "Record type", "Response code", "Response source", "Response time"].map((t, i) => h("th", { scope: "col", class: i === 7 ? "r" : "" }, t)))),
     h("tbody", null, entries.map((q) => h("tr", null,
       h("td", { class: "mono small" }, when(q.time)),
       h("td", { class: "mono small" }, pickable(q.client, "client"), q.group ? h("span", { class: "tag", title: "Client group" }, q.group) : null), h("td", { class: "small" }, q.proto, q.filtered ? h("span", { class: "tag", title: "The block lists applied" }, "filtered") : null),
-      h("td", { class: "mono small ellipsis", title: q.name }, pickable(q.name, "domain"), q.new_domain ? h("span", { class: "tag warn", title: "The first lookup of this domain here" }, "new") : null), h("td", { class: "small" }, q.type),
-      h("td", { class: "small " + (q.rcode === "NOERROR" ? "" : "warn") }, q.rcode),
-      h("td", { class: "small " + (q.source.startsWith("blocked") ? "warn" : "muted"), title: q.source === "blocked (group)" ? "By a rule of the client's group (Settings › DNS & upstreams › Clients)" : q.source === "blocked (rebinding)" ? "A name from outside answered with an address of this network: no address given (Settings › DNS & upstreams › Local names)" : null }, q.source,
-        q.source === "blocked" ? h("button", { type: "button", class: "btn link small", title: "Add " + q.name + " to the filter allowlist", onclick: () => allowDomain(q.name).catch((e) => toast(e.message, "err")) }, "Add to filter allowlist") : null,
-        q.source === "blocked (rebinding)" ? h("button", { type: "button", class: "btn link small", title: `Let ${q.name} resolve to addresses in this network (a public name for a device here)`, onclick: () => allowPrivate(q.name).catch((e) => toast(e.message, "err")) }, "Allow private-address responses") : null),
-      h("td", { class: "r num small" }, (q.ms ? fmt.ms(q.ms) : "<0.1") + " ms"))))));
+      h("td", { class: "mono small qname" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))), h("td", { class: "small" }, q.type),
+      h("td", { class: "small " + rcodeCls(q) }, q.rcode),
+      h("td", { class: "small " + sourceCls(q), title: q.source === "blocked (group)" ? "By a rule of the client's group (Settings › DNS & upstreams › Clients)" : q.source === "blocked (rebinding)" ? "A name from outside answered with an address of this network: no address given (Settings › DNS & upstreams › Local names)" : null }, q.source, actions(q)),
+      h("td", { class: "r num small" }, ms(q)),
+      // Phones show this instead of the cells above: the name, then the
+      // answer and the time, then who asked and how long it took.
+      h("td", { class: "qcard" },
+        h("div", { class: "qc-name mono" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))),
+        h("div", { class: "qc-line" },
+          h("span", null, q.type, " · ", h("span", { class: rcodeCls(q) }, q.rcode), " · ", h("span", { class: sourceCls(q) }, q.source)),
+          h("span", { class: "num" }, when(q.time))),
+        h("div", { class: "qc-line qc-sub" },
+          h("span", null, pickable(q.client, "client"), " · ", q.proto, q.filtered ? " · filtered" : "", q.group ? " · " + q.group : ""),
+          h("span", { class: "num" }, ms(q))),
+        actions(q).length ? h("div", { class: "qc-act" }, actions(q)) : null))))));
 }
 
 const fmtBytes = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
@@ -2632,15 +2657,20 @@ function newDomainsPage(main) {
           h("a", { class: "btn", href: "#/settings/filter?focus=nod.enabled" }, "Settings")),
         h("p", { style: { margin: 0 } }, st.learning ? `Nothing is reported until ${fmt.time(st.learn_until, "full")}, while DNSNova learns which domains are usual here.` :
           "Domains looked up here for the first time in 30 to 60 days. Most are harmless (a new site, a new service); look twice at unfamiliar names, especially lookalikes of brands."));
-      const table = r.domains.length ? h("div", { class: "tablewrap" }, h("table", null,
+      const table = r.domains.length ? h("div", { class: "tablewrap" }, h("table", { class: "qlog" },
         h("thead", null, h("tr", null, ["First seen", "Domain", "Name looked up", "Type", "First asked by", ""].map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", null, r.domains.map((d) => h("tr", null,
           h("td", { class: "mono small" }, new Date(d.time).toLocaleString([], { hour12: false })),
           h("td", { class: "mono small" }, h("strong", null, d.domain)),
-          h("td", { class: "mono small ellipsis", title: d.name }, d.name),
+          h("td", { class: "mono small qname" }, nameLine(d.name)),
           h("td", { class: "small" }, d.type),
           h("td", { class: "mono small" }, d.client),
-          h("td", { class: "r" }, h("button", { type: "button", class: "btn small", title: "Add " + d.domain + " to the blocklist", onclick: () => blockDomain(d.domain).catch((e) => toast(e.message, "err")) }, "Block")))))))
+          h("td", { class: "r" }, h("button", { type: "button", class: "btn small", title: "Add " + d.domain + " to the blocklist", onclick: () => blockDomain(d.domain).catch((e) => toast(e.message, "err")) }, "Block")),
+          h("td", { class: "qcard" },
+            h("div", { class: "qc-name mono" }, nameLine(d.name)),
+            h("div", { class: "qc-line" }, h("span", null, d.type, " · ", h("strong", null, d.domain)), h("span", { class: "num" }, new Date(d.time).toLocaleString([], { hour12: false }))),
+            h("div", { class: "qc-line qc-sub" }, h("span", null, "First asked by ", d.client),
+              h("button", { type: "button", class: "btn small", title: "Add " + d.domain + " to the blocklist", onclick: () => blockDomain(d.domain).catch((e) => toast(e.message, "err")) }, "Block"))))))))
         : h("p", { class: "empty small", style: { margin: 0 } }, st.learning ? "Learning…" : "None yet.");
       fill(box, head, h("section", { class: "card" }, table));
     } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }

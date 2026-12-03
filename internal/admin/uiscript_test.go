@@ -588,3 +588,72 @@ console.log(flowLegend([{ cls: "ok", label: "Healthy" }]).map((r) => r.join(":")
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// A long query name widened the query log past the screen: the response
+// code and source were reached only by scrolling sideways, and Safari on
+// phones then enlarged the names. Names now stay on one line and give way,
+// losing their start rather than their end; on phones each query is a list
+// entry with the same lines in the same places. Names and typed values are
+// in the interface's font rather than a monospaced one, in which "." and
+// "i" take the width of "m".
+func TestUILongNamesDoNotWidenTables(t *testing.T) {
+	css, err := os.ReadFile("ui/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := func(src []byte, sel string) string {
+		m := regexp.MustCompile(`(?m)^\s*`+regexp.QuoteMeta(sel)+` \{([^}]*)\}`).FindAllSubmatch(src, -1)
+		if m == nil {
+			t.Fatalf("%s: no rule", sel)
+		}
+		var all []string
+		for _, x := range m {
+			all = append(all, string(x[1]))
+		}
+		return strings.Join(all, " | ")
+	}
+	if r := rule(css, ".qlog td.qname"); !strings.Contains(r, "max-width: 0; width: 100%") {
+		t.Errorf(".qlog td.qname: a long name still widens the table: %s", r)
+	}
+	if r := rule(css, ".qn"); !strings.Contains(r, "direction: rtl") || !strings.Contains(r, "text-overflow: ellipsis") || !strings.Contains(r, "nowrap") {
+		t.Errorf(".qn: a long name is not cut at its start: %s", r)
+	}
+	if r := rule(css, ".qlog th, .qlog td"); !strings.Contains(r, "nowrap") {
+		t.Errorf(".qlog cells wrap: %s", r)
+	}
+	if r := rule(css, ".qlog td.qcard"); !strings.Contains(r, "display: none") || !strings.Contains(r, "display: block") {
+		t.Errorf(".qlog td.qcard: not shown on phones only: %s", r)
+	}
+	if r := rule(css, ".qlog, .qlog tbody"); !strings.Contains(r, "display: block") {
+		t.Errorf("on phones the list is sized by the longest name: %s", r)
+	}
+	if r := rule(css, "html"); !strings.Contains(r, "text-size-adjust: 100%") {
+		t.Errorf("Safari may enlarge text: %s", r)
+	}
+	if r := rule(css, ".mono"); strings.Contains(r, "var(--mono)") || !strings.Contains(r, "tabular-nums") {
+		t.Errorf(".mono: %s", r)
+	}
+	if r := rule(css, "textarea"); strings.Contains(r, "var(--mono)") {
+		t.Errorf("textarea is monospaced: %s", r)
+	}
+	if r := rule(css, "textarea.file"); !strings.Contains(r, "var(--mono)") {
+		t.Errorf("the configuration file editor is no longer monospaced: %s", r)
+	}
+	if strings.Contains(string(css), "input.mono { font-family: var(--mono)") {
+		t.Errorf("fields with names are monospaced")
+	}
+	for want, n := range map[string]int{
+		`h("table", { class: "qlog" }`:                     2, // query log, new domains
+		`h("td", { class: "qcard" }`:                       2,
+		`h("td", { class: "mono small qname" }, nameLine(`: 2,
+		`h("div", { class: "qc-name mono" }, nameLine(`:    2,
+	} {
+		if got := strings.Count(string(js), want); got != n {
+			t.Errorf("%s: %d, want %d", want, got, n)
+		}
+	}
+}

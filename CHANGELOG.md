@@ -4,7 +4,32 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
-## 2.2.4 (2026-12-03)
+## 2.2.5 (2026-12-03)
+
+**Long names in the query log, and names in a plain font.** Nothing to
+change on upgrade.
+
+### Fixed
+
+- **A long name widened the query log past the screen.** The response
+  code, source and time of every row could then be seen only by scrolling
+  sideways, and Safari on phones enlarged the names. A name now stays on
+  one line, and one too long for it loses its start rather than its end
+  ("…minerva.devices.a2z.com"), the part that says whose it is; the whole
+  name is in its tooltip and, after a click, in the filter. On phones each
+  query is a list entry with the same three lines: the name, the answer
+  with the time on the right, and who asked with how long it took. The
+  list of newly observed domains does the same, and names in the other
+  tables (DNSSEC failures, domains not validated, lookup and trace results)
+  wrap instead of widening them.
+- **Names looked spaced out, and larger than the text around them.** They
+  were in a monospaced font, in which "." and "i" take the width of "m".
+  Names, addresses and what is typed into fields are now in the
+  interface's own font, with figures of equal width so that columns of
+  numbers still line up. Code and the configuration file editor stay
+  monospaced.
+
+## 2.2.4 (2026-12-02)
 
 **Lookups no longer queue on HTTP/3 and DoQ.** A browser using DoH over
 HTTP/3 from far away could see DNS errors while the server counted none.
