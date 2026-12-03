@@ -657,3 +657,45 @@ func TestUILongNamesDoNotWidenTables(t *testing.T) {
 		}
 	}
 }
+
+// The query log's long headings ("RESPONSE SOURCE") kept their columns as
+// wide as themselves, the "Add to filter allowlist" link and a whole IPv6
+// address widened theirs, and the name, cut to fit what was left, showed a
+// dozen letters on a tablet (92 px of a 1000 px window). The columns now
+// follow reading order under short headings, the response code and source
+// share one, the name keeps room for about 12 letters, and where the card
+// is too narrow for the table its rows are list entries.
+func TestUIQueryLogColumnsGiveTheNameRoom(t *testing.T) {
+	css, err := os.ReadFile("ui/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	js, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), `["Time", "Name", "Type", "Response", "Latency", "Client", "Protocol"]`) {
+		t.Errorf("the query log's columns are not the short ones in reading order")
+	}
+	for _, long := range []string{`"Query name", "Record type", "Response code", "Response source", "Response time"`, `"Name looked up"`} {
+		if strings.Contains(string(js), long) {
+			t.Errorf("long headings are back: %s", long)
+		}
+	}
+	for _, want := range []string{
+		".qlogbox { container-type: inline-size; }",
+		"@container (max-width: 860px) {",
+		".qlog td.qname .qn-row { min-width: 12em; }",
+		".qlog td > .qc-who { display: inline-block; max-width: 15ch;",
+	} {
+		if !strings.Contains(string(css), want) {
+			t.Errorf("app.css lacks %q", want)
+		}
+	}
+	if strings.Count(string(js), `class: "tablewrap qlogbox"`) != 2 {
+		t.Errorf("the query log and new domains do not switch to list entries by the card's width")
+	}
+	if !strings.Contains(string(js), `short ? "Allow" : "Add to filter allowlist"`) {
+		t.Errorf("the table's action is not short")
+	}
+}

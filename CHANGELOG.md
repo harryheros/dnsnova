@@ -4,6 +4,27 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.6 (2026-12-03)
+
+**A query log that gives the name the room.** Nothing to change on
+upgrade.
+
+### Fixed
+
+- **The name was squeezed on tablets and narrow windows.** Long headings
+  ("Response source") kept their columns as wide as themselves, the "Add
+  to filter allowlist" link and a whole IPv6 address widened theirs, and
+  the name, cut to fit what was left, showed a dozen letters: 92 px of a
+  1000 px window. The columns now follow the order they are read in
+  (time, name, type, response, latency, client, protocol) under short
+  headings, the response code and its source share a column, the link
+  reads "Allow" (its tooltip says what it does), a long client address is
+  cut short, and the name keeps room for about 12 letters: 351 px of the
+  same window. Where the card is too narrow for every column, the rows are
+  the list entries phones show, decided by the card's width rather than
+  the screen's, so a tablet or a narrow window gets them too. The list of
+  newly observed domains does the same.
+
 ## 2.2.5 (2026-12-03)
 
 **Long names in the query log, and names in a plain font.** Nothing to

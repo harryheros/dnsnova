@@ -2382,19 +2382,25 @@ function qlTable(entries, withDate, pick) {
   const sourceCls = (q) => q.source.startsWith("blocked") ? "warn" : "muted";
   const ms = (q) => (q.ms ? fmt.ms(q.ms) : "<0.1") + " ms";
   const isNew = (q) => q.new_domain ? h("span", { class: "tag warn", title: "The first lookup of this domain here" }, "new") : null;
-  const actions = (q) => [
-    q.source === "blocked" ? h("button", { type: "button", class: "btn link small", title: "Add " + q.name + " to the filter allowlist", onclick: () => allowDomain(q.name).catch((e) => toast(e.message, "err")) }, "Add to filter allowlist") : null,
-    q.source === "blocked (rebinding)" ? h("button", { type: "button", class: "btn link small", title: `Let ${q.name} resolve to addresses in this network (a public name for a device here)`, onclick: () => allowPrivate(q.name).catch((e) => toast(e.message, "err")) }, "Allow private-address responses") : null,
+  // short: the table's label ("Allow"), its title saying what it does
+  const actions = (q, short) => [
+    q.source === "blocked" ? h("button", { type: "button", class: "btn link small", title: "Add " + q.name + " to the filter allowlist", onclick: () => allowDomain(q.name).catch((e) => toast(e.message, "err")) }, short ? "Allow" : "Add to filter allowlist") : null,
+    q.source === "blocked (rebinding)" ? h("button", { type: "button", class: "btn link small", title: `Let ${q.name} resolve to addresses in this network (a public name for a device here)`, onclick: () => allowPrivate(q.name).catch((e) => toast(e.message, "err")) }, short ? "Allow" : "Allow private-address responses") : null,
   ].filter(Boolean);
-  return h("div", { class: "tablewrap" }, h("table", { class: "qlog" },
-    h("thead", null, h("tr", null, ["Time", "Client", "Protocol", "Query name", "Record type", "Response code", "Response source", "Response time"].map((t, i) => h("th", { scope: "col", class: i === 7 ? "r" : "" }, t)))),
+  const sourceTitle = (q) => q.source === "blocked (group)" ? "By a rule of the client's group (Settings › DNS & upstreams › Clients)" : q.source === "blocked (rebinding)" ? "A name from outside answered with an address of this network: no address given (Settings › DNS & upstreams › Local names)" : null;
+  // Columns in reading order (when, what, the answer, who), with short
+  // headings: a column is never narrower than its heading, and long ones
+  // left the name, the widest content, a sliver.
+  return h("div", { class: "tablewrap qlogbox" }, h("table", { class: "qlog" },
+    h("thead", null, h("tr", null, ["Time", "Name", "Type", "Response", "Latency", "Client", "Protocol"].map((t, i) => h("th", { scope: "col", class: i === 4 ? "r" : "" }, t)))),
     h("tbody", null, entries.map((q) => h("tr", null,
       h("td", { class: "mono small" }, when(q.time)),
-      h("td", { class: "mono small" }, pickable(q.client, "client"), q.group ? h("span", { class: "tag", title: "Client group" }, q.group) : null), h("td", { class: "small" }, q.proto, q.filtered ? h("span", { class: "tag", title: "The block lists applied" }, "filtered") : null),
-      h("td", { class: "mono small qname" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))), h("td", { class: "small" }, q.type),
-      h("td", { class: "small " + rcodeCls(q) }, q.rcode),
-      h("td", { class: "small " + sourceCls(q), title: q.source === "blocked (group)" ? "By a rule of the client's group (Settings › DNS & upstreams › Clients)" : q.source === "blocked (rebinding)" ? "A name from outside answered with an address of this network: no address given (Settings › DNS & upstreams › Local names)" : null }, q.source, actions(q)),
+      h("td", { class: "mono small qname" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))),
+      h("td", { class: "small" }, q.type),
+      h("td", { class: "small" }, h("span", { class: rcodeCls(q) }, q.rcode), " · ", h("span", { class: sourceCls(q), title: sourceTitle(q) }, q.source), actions(q, true)),
       h("td", { class: "r num small" }, ms(q)),
+      h("td", { class: "mono small" }, h("span", { class: "qc-who", title: q.client }, pickable(q.client, "client")), q.group ? h("span", { class: "tag", title: "Client group" }, q.group) : null),
+      h("td", { class: "small" }, q.proto, q.filtered ? h("span", { class: "tag", title: "The block lists applied" }, "filtered") : null),
       // Phones show this instead of the cells above: when, how and who
       // asked; the name; the answer and how long it took.
       h("td", { class: "qcard" },
@@ -2403,7 +2409,7 @@ function qlTable(entries, withDate, pick) {
           h("span", { class: "qc-who" }, pickable(q.client, "client"))),
         h("div", { class: "qc-name mono" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))),
         h("div", { class: "qc-line" },
-          h("span", null, q.type, " · ", h("span", { class: rcodeCls(q) }, q.rcode), " · ", h("span", { class: sourceCls(q) }, q.source)),
+          h("span", null, q.type, " · ", h("span", { class: rcodeCls(q) }, q.rcode), " · ", h("span", { class: sourceCls(q), title: sourceTitle(q) }, q.source)),
           h("span", { class: "num muted" }, ms(q))),
         actions(q).length ? h("div", { class: "qc-act" }, actions(q)) : null))))));
 }
@@ -2657,8 +2663,8 @@ function newDomainsPage(main) {
           h("a", { class: "btn", href: "#/settings/filter?focus=nod.enabled" }, "Settings")),
         h("p", { style: { margin: 0 } }, st.learning ? `Nothing is reported until ${fmt.time(st.learn_until, "full")}, while DNSNova learns which domains are usual here.` :
           "Domains looked up here for the first time in 30 to 60 days. Most are harmless (a new site, a new service); look twice at unfamiliar names, especially lookalikes of brands."));
-      const table = r.domains.length ? h("div", { class: "tablewrap" }, h("table", { class: "qlog" },
-        h("thead", null, h("tr", null, ["First seen", "Domain", "Name looked up", "Type", "First asked by", ""].map((t) => h("th", { scope: "col" }, t)))),
+      const table = r.domains.length ? h("div", { class: "tablewrap qlogbox" }, h("table", { class: "qlog" },
+        h("thead", null, h("tr", null, ["First seen", "Domain", "Name", "Type", "First asked by", ""].map((t) => h("th", { scope: "col" }, t)))),
         h("tbody", null, r.domains.map((d) => h("tr", null,
           h("td", { class: "mono small" }, new Date(d.time).toLocaleString([], { hour12: false })),
           h("td", { class: "mono small" }, h("strong", null, d.domain)),

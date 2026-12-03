@@ -2,7 +2,7 @@
 
 > A secure DNS resolver for home networks, offices, and multi-region public DNS services.
 
-[![Version](https://img.shields.io/badge/version-v2.2.5-blue.svg)](https://github.com/harryheros/dnsnova/releases)
+[![Version](https://img.shields.io/badge/version-v2.2.6-blue.svg)](https://github.com/harryheros/dnsnova/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20arm-lightgrey.svg)](#install)
 [![CI](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml/badge.svg)](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml)
