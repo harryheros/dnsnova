@@ -2395,16 +2395,16 @@ function qlTable(entries, withDate, pick) {
       h("td", { class: "small " + rcodeCls(q) }, q.rcode),
       h("td", { class: "small " + sourceCls(q), title: q.source === "blocked (group)" ? "By a rule of the client's group (Settings › DNS & upstreams › Clients)" : q.source === "blocked (rebinding)" ? "A name from outside answered with an address of this network: no address given (Settings › DNS & upstreams › Local names)" : null }, q.source, actions(q)),
       h("td", { class: "r num small" }, ms(q)),
-      // Phones show this instead of the cells above: the name, then the
-      // answer and the time, then who asked and how long it took.
+      // Phones show this instead of the cells above: when, how and who
+      // asked; the name; the answer and how long it took.
       h("td", { class: "qcard" },
+        h("div", { class: "qc-line qc-sub" },
+          h("span", null, h("span", { class: "num" }, when(q.time)), " · ", q.proto, q.filtered ? " · filtered" : "", q.group ? " · " + q.group : ""),
+          h("span", { class: "qc-who" }, pickable(q.client, "client"))),
         h("div", { class: "qc-name mono" }, nameLine(q.name, pickable(q.name, "domain"), isNew(q))),
         h("div", { class: "qc-line" },
           h("span", null, q.type, " · ", h("span", { class: rcodeCls(q) }, q.rcode), " · ", h("span", { class: sourceCls(q) }, q.source)),
-          h("span", { class: "num" }, when(q.time))),
-        h("div", { class: "qc-line qc-sub" },
-          h("span", null, pickable(q.client, "client"), " · ", q.proto, q.filtered ? " · filtered" : "", q.group ? " · " + q.group : ""),
-          h("span", { class: "num" }, ms(q))),
+          h("span", { class: "num muted" }, ms(q))),
         actions(q).length ? h("div", { class: "qc-act" }, actions(q)) : null))))));
 }
 
@@ -2667,9 +2667,9 @@ function newDomainsPage(main) {
           h("td", { class: "mono small" }, d.client),
           h("td", { class: "r" }, h("button", { type: "button", class: "btn small", title: "Add " + d.domain + " to the blocklist", onclick: () => blockDomain(d.domain).catch((e) => toast(e.message, "err")) }, "Block")),
           h("td", { class: "qcard" },
+            h("div", { class: "qc-line qc-sub" }, h("span", { class: "num" }, new Date(d.time).toLocaleString([], { hour12: false })), h("span", { class: "qc-who" }, d.client)),
             h("div", { class: "qc-name mono" }, nameLine(d.name)),
-            h("div", { class: "qc-line" }, h("span", null, d.type, " · ", h("strong", null, d.domain)), h("span", { class: "num" }, new Date(d.time).toLocaleString([], { hour12: false }))),
-            h("div", { class: "qc-line qc-sub" }, h("span", null, "First asked by ", d.client),
+            h("div", { class: "qc-line" }, h("span", null, d.type, " · ", h("strong", null, d.domain)),
               h("button", { type: "button", class: "btn small", title: "Add " + d.domain + " to the blocklist", onclick: () => blockDomain(d.domain).catch((e) => toast(e.message, "err")) }, "Block"))))))))
         : h("p", { class: "empty small", style: { margin: 0 } }, st.learning ? "Learning…" : "None yet.");
       fill(box, head, h("section", { class: "card" }, table));

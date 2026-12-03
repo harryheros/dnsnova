@@ -802,9 +802,9 @@ th.gap, td.gap { padding-left: 28px; }
 
 /* Query log and new domains: a long name is cut short instead of widening
    the table past the screen, losing its start rather than its end (see
-   nameLine). On phones each row is a list entry instead (td.qcard): the
-   name, then the answer with the time on the right, then who asked with
-   how long it took, every row in the same places. */
+   nameLine). On phones each row is a list entry instead (td.qcard), every
+   one with the same lines in the same places: the time, how and who asked
+   (quiet); the name; the answer, with how long it took on the right. */
 .qlog th, .qlog td { white-space: nowrap; }
 .qlog td.qname { max-width: 0; width: 100%; }
 .qn-row { display: flex; align-items: baseline; min-width: 0; }
@@ -818,13 +818,15 @@ th.gap, td.gap { padding-left: 28px; }
   .qlog tbody tr:first-child { border-top: 0; }
   .qlog td { display: none; }
   .qlog td.qcard { display: block; padding: 0; border: 0; white-space: normal; }
-  .qc-name { font-size: 14.5px; line-height: 1.35; }
-  .qc-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 4px; font-size: 13px; }
+  .qc-name { margin-top: 3px; font-size: 14.5px; line-height: 1.35; }
+  .qc-line { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-top: 3px; font-size: 13px; }
   .qc-line > :first-child { min-width: 0; overflow-wrap: anywhere; }
   .qc-line > :last-child { flex: none; }
-  .qc-line > .num { color: var(--muted); font-size: 12.5px; }
-  .qc-sub { margin-top: 2px; font-size: 12.5px; color: var(--muted); }
-  .qc-sub .btn.small { min-height: 28px; padding: 0 10px; }
+  .qc-line > .num { font-size: 12.5px; }
+  .qc-line .btn.small { min-height: 28px; padding: 0 10px; }
+  .qc-sub { margin-top: 0; font-size: 12px; color: var(--muted); }
+  .qc-sub > :first-child { flex: none; }
+  .qc-line > .qc-who { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* a long IPv6 address gives way */
   .qc-act { margin-top: 6px; }
   .qc-act .btn.link.small { margin: 0 16px 0 0; }
 }

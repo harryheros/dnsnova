@@ -17,9 +17,9 @@ change on upgrade.
   one line, and one too long for it loses its start rather than its end
   ("…minerva.devices.a2z.com"), the part that says whose it is; the whole
   name is in its tooltip and, after a click, in the filter. On phones each
-  query is a list entry with the same three lines: the name, the answer
-  with the time on the right, and who asked with how long it took. The
-  list of newly observed domains does the same, and names in the other
+  query is a list entry with the same three lines: the time, with how and
+  who asked; the name; and the answer, with how long it took. The list of
+  newly observed domains does the same, and names in the other
   tables (DNSSEC failures, domains not validated, lookup and trace results)
   wrap instead of widening them.
 - **Names looked spaced out, and larger than the text around them.** They
