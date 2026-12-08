@@ -9,7 +9,8 @@ import (
 // same answer faster than the limit, the extra responses are dropped, except
 // that every Slip-th one is sent truncated (TC=1). A real client then retries
 // over TCP, which cannot be spoofed, while a reflection attack aimed at a
-// victim gets almost nothing.
+// victim gets almost nothing. Answers to private and link-local addresses
+// are not limited: they cannot reach a victim on the Internet (see local).
 type RRL struct {
 	b    *Bucket[rrlKey]
 	slip int
@@ -55,7 +56,7 @@ func NewRRL(rate float64, slip int) *RRL {
 // NXDOMAIN answers are grouped by rcode only, so random-subdomain floods
 // share one budget.
 func (r *RRL) Check(ip netip.Addr, name string, qtype uint16, rcode int) RRLAction {
-	if r == nil {
+	if r == nil || local(ip) {
 		return Send
 	}
 	k := rrlKey{net: NetworkKey(ip), qtype: qtype, rcode: uint8(rcode)}
@@ -69,6 +70,18 @@ func (r *RRL) Check(ip netip.Addr, name string, qtype uint16, rcode int) RRLActi
 		return Slip
 	}
 	return Drop
+}
+
+// local reports whether answers to ip stay on the local networks: it is a
+// private (RFC 1918, RFC 4193) or link-local address. A forged source there
+// cannot aim answers at anyone on the Internet, while a home's or an
+// office's devices share one network key (one budget, nonexistent names
+// counted together), so limiting them only held up their own answers. The
+// loopback address stays limited, so the limit can be checked from the
+// server itself.
+func local(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsPrivate() || ip.IsLinkLocalUnicast()
 }
 
 // Sweep drops idle state.

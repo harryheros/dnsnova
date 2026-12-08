@@ -243,6 +243,11 @@ relearn = "168h"       # a zone found not to vary is checked again after this
 [stats]
 # Overview history: "24h", "7d" or "30d". In memory only.
 retention = "7d"
+# The overview's Top Domains and Not Found: domains and counts, never
+# client addresses, in memory. A private server lists every domain; a
+# public one, a domain once 5 networks asked for it within an hour.
+# false: no domain is counted, and the lists are cleared.
+domain_lists = true
 
 [limits]
 # Per address, not per person: mobile carriers put many people behind one
@@ -265,6 +270,7 @@ tcp_pipeline = 16           # concurrent queries per TCP or DoT connection (DoQ,
 tcp_idle_timeout = "10s"    # also the idle timeout of QUIC connections
 udp_max_size = 1232
 rrl_rate = 20               # identical UDP responses per second per network
+                            # (not to private or link-local addresses)
 rrl_slip = 2                # send every 2nd limited response truncated
 block_any = true            # answer ANY queries with NOTIMP
 

@@ -310,6 +310,7 @@ func (a *Admin) status(w http.ResponseWriter, r *http.Request, c *call) {
 			"archive_full_ip_check": arch.FullIPCheck,                              // "checking", "failed": not known yet
 			"query_log_days":        arch.Days * boolInt(arch.On),                  // kept on disk; 0: not kept
 			"query_export":          a.b.Dnstap().On,                               // sent to a log collector (dnstap)
+			"domain_lists":          cfg.Stats.DomainLists,                         // domains counted for Top Domains and Not Found
 			"client_ip_upstream":    false,                                         // clients' addresses are never sent on
 			"client_subnet":         ecsShown(cfg),                                 // the one fixed ecs.address sent instead, or ""
 			"client_networks":       clientNetworks(cfg),                           // each client's own network sent: bits of IPv4, IPv6; [] when off

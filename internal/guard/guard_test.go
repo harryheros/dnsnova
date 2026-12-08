@@ -118,6 +118,29 @@ func TestRRL(t *testing.T) {
 	}
 }
 
+// RRL is against forged sources aiming answers at a victim on the
+// Internet. Answers to private (RFC 1918, RFC 4193) and link-local
+// addresses cannot leave the local networks, so they are not limited: a
+// home's devices share one /24 and, with nonexistent names counted
+// together, used to share 20 such answers a second. The loopback address,
+// shared address space (CGNAT) and public addresses are still limited.
+func TestRRLLeavesLocalNetworksAlone(t *testing.T) {
+	r := NewRRL(1, 0)
+	for _, a := range []string{"10.0.0.5", "172.16.3.4", "192.168.1.20", "::ffff:192.168.1.21", "fd12:3456::7", "fe80::1", "169.254.1.1"} {
+		for i := range 50 {
+			name := "\x01" + string(rune('a'+i%26)) + "\x03lan"
+			if v := r.Check(ip(a), name, 12, 3); v != Send {
+				t.Fatalf("%s: answer %d limited (%v)", a, i, v)
+			}
+		}
+	}
+	for _, a := range []string{"127.0.0.1", "100.64.1.2", "203.0.113.5", "2001:db8::5"} {
+		if r.Check(ip(a), "\x01a\x03com", 1, 3) != Send || r.Check(ip(a), "\x01b\x03com", 1, 3) != Drop {
+			t.Fatalf("%s: not limited", a)
+		}
+	}
+}
+
 func TestDenyList(t *testing.T) {
 	deny := ACL{netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("2001:db8:bad::/48")}
 	pub := New(Limits{Deny: deny})

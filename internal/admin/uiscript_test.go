@@ -199,7 +199,7 @@ func TestUISettingsPlacement(t *testing.T) {
 	if !strings.Contains(enc, `key: "ddr.enabled"`) || strings.Contains(dns, `key: "ddr.enabled"`) {
 		t.Error("Discovery (DDR) is not with the encrypted protocols")
 	}
-	for _, k := range []string{"stats.retention", "log.query_days", "log.query_full_ip", "dnstap.target"} {
+	for _, k := range []string{"stats.retention", "stats.domain_lists", "log.query_days", "log.query_full_ip", "dnstap.target"} {
 		if !strings.Contains(logs, `key: "`+k+`"`) || strings.Contains(admin, `key: "`+k+`"`) {
 			t.Errorf("%s is not on Logs & statistics", k)
 		}
@@ -697,5 +697,122 @@ func TestUIQueryLogColumnsGiveTheNameRoom(t *testing.T) {
 	}
 	if !strings.Contains(string(js), `short ? "Allow" : "Add to filter allowlist"`) {
 		t.Errorf("the table's action is not short")
+	}
+}
+
+// The overview's domain lists say what they show: a public server, the
+// domains asked for from 5+ networks; a private one, every domain, with
+// nothing to explain; with stats.domain_lists off, that they are off, with
+// a link to the setting (which must be there).
+func TestUIDomainListRule(t *testing.T) {
+	got := runJS(t, []string{"domainListRule", "DOMAIN_LISTS_LINK", "focusParam"}, `
+const show = (st) => { const r = domainListRule(st); console.log(r.off, JSON.stringify(r.short), r.note.length > 0); };
+show({ list_min: 5, list_by: "networks", domain_lists: true });
+show({ list_min: 0, list_by: "", domain_lists: true });
+show({ list_min: 0, list_by: "", domain_lists: false });
+show({ list_min: 5, list_by: "networks", domain_lists: false });
+console.log(DOMAIN_LISTS_LINK.split("?")[0], focusParam(DOMAIN_LISTS_LINK));
+`)
+	want := "false \"5+ networks\" true\nfalse \"\" false\ntrue \"\" false\ntrue \"\" false\n#/settings/logs stats.domain_lists"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	src, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(src), "different devices") {
+		t.Error("the overview still describes a threshold of devices")
+	}
+}
+
+// runStatusJS runs script after the named top-level functions of
+// status.js, with Node, and returns what it prints; skipped without Node.
+func runStatusJS(t *testing.T, names []string, script string) string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	src, err := os.ReadFile("ui/status.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	for _, n := range names {
+		fn := regexp.MustCompile(`(?ms)^function ` + n + `\(.*?^}$`).Find(src)
+		if fn == nil {
+			t.Fatalf("%s not found in status.js", n)
+		}
+		b.Write(fn)
+		b.WriteString("\n")
+	}
+	out, err := exec.Command(node, "-e", b.String()+script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// The public status page says whether domains are counted for the
+// administrator's lists, and which: never with addresses.
+func TestStatusPageDomainRankings(t *testing.T) {
+	got := runStatusJS(t, []string{"domainRankings"}, `
+for (const info of [{ domain_lists: false, mode: "private" }, { domain_lists: true, mode: "private" }, { domain_lists: true, mode: "public" }]) console.log(domainRankings(info));
+`)
+	want := "Not kept\nAll domains, without IP addresses\nDomains queried from 5+ networks, without IP addresses"
+	if got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+	src, _ := os.ReadFile("ui/status.js")
+	if strings.Contains(string(src), "2+ devices") {
+		t.Error("the status page still says 2+ devices")
+	}
+}
+
+// With EDNS Client Subnet sending each client's own network, neither the
+// overview's Privacy card nor the top of the public status page says the
+// source address is not forwarded as if nothing of it were: the card names
+// the network sent, and the page leaves the claim to its table, which does.
+// A fixed network for all (ecs.address) is not a client's, so the claim holds.
+func TestPrivacyWordingWithClientNetworks(t *testing.T) {
+	got := runJS(t, []string{"sourceForwarded"}, `
+for (const pv of [{}, { client_networks: [] }, { client_networks: [24, 56] }]) console.log(sourceForwarded(pv).join(" | "));
+`)
+	if want := "Never | ok\nNever | ok\nNetwork only (/24, /56) | warn"; got != want {
+		t.Fatalf("overview:\n%s\nwant\n%s", got, want)
+	}
+	got = runStatusJS(t, []string{"heroFacts"}, `
+for (const info of [{}, { client_subnet: true }, { client_networks: [24, 56] }, { query_log: true, client_networks: [24, 56] }]) console.log(heroFacts(info).join(", "));
+`)
+	want := "No query logging, Source IP address not forwarded, Open source\n" +
+		"No query logging, Source IP address not forwarded, Open source\n" +
+		"No query logging, Open source\n" +
+		"Open source"
+	if got != want {
+		t.Fatalf("status page:\n%s\nwant\n%s", got, want)
+	}
+}
+
+// The sign-in page's footer has the project's links and the appearance,
+// as is usual, and no license line: the license is in the repository, and
+// a server used under the commercial license is not running under it.
+func TestUISignInFooterNamesNoLicense(t *testing.T) {
+	src, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fn := regexp.MustCompile(`(?ms)^function signFooter\(.*?^}$`).Find(src)
+	if fn == nil {
+		t.Fatal("signFooter not found in app.js")
+	}
+	f := string(fn)
+	for _, want := range []string{`"Homepage"`, `"Privacy"`, `"Report an issue"`, "themeIcons()"} {
+		if !strings.Contains(f, want) {
+			t.Errorf("sign-in footer lost %s", want)
+		}
+	}
+	if strings.Contains(f, "AGPL") || strings.Contains(f, "free software") {
+		t.Error("sign-in footer names the license")
 	}
 }

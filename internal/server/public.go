@@ -219,6 +219,7 @@ func (s *Server) PublicStatus() admin.PublicInfo {
 		info.ArchiveFullIPCheck = arch.FullIPCheck
 	}
 	info.QueryExport = s.Tap.On()
+	info.DomainLists = s.Domains.On()
 	return info
 }
 

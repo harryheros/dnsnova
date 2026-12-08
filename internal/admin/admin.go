@@ -256,10 +256,14 @@ type Tops struct {
 	Domains   []insight.Entry `json:"top_domains"`
 	NXDomains []insight.Entry `json:"top_nxdomains"`
 	Limited   []insight.Entry `json:"top_limited_networks"` // at most the last 24 hours
-	// what a domain needs to be listed: this many different askers within
-	// an hour, "devices" (a private server) or "networks"
+	// what a domain needs to be listed: this many different networks
+	// within an hour (ListBy "networks", a public server), or 0 and "" when
+	// every domain is (a private server)
 	ListMin int    `json:"list_min"`
 	ListBy  string `json:"list_by"`
+	// DomainLists: domains are counted for the lists (stats.domain_lists);
+	// when off, both lists are empty and nothing is counted
+	DomainLists bool `json:"domain_lists"`
 }
 
 // HostAddress is one of the server's IP addresses.

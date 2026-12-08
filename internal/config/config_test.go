@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -427,5 +428,32 @@ func TestRebindingProtectionDefaultsAndWarning(t *testing.T) {
 	}
 	if _, _, _, err := Load([]byte(base + "[local]\nallow_private = [\"not a domain\"]\n")); err == nil {
 		t.Fatal("bad allow_private accepted")
+	}
+}
+
+// stats.domain_lists is on by default, so the overview's domain lists work
+// as soon as DNSNova is installed; it can be turned off in the file and,
+// like any shared setting, through the admin interface.
+func TestStatsDomainLists(t *testing.T) {
+	base := "[server]\nmode = \"private\"\nlisten = [\"127.0.0.1:53\"]\n[access]\nallow = [\"192.168.0.0/16\"]\n[recursion]\nenabled = true\n"
+	c, _, _, err := Load([]byte(base))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Stats.DomainLists || !Defaults().Stats.DomainLists {
+		t.Fatal("domain lists off by default")
+	}
+	c, _, _, err = Load([]byte(base + "[stats]\ndomain_lists = false\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Stats.DomainLists {
+		t.Fatal("domain_lists = false ignored")
+	}
+	if _, _, _, err := Load([]byte(base + "[stats]\ndomain_lists = \"no\"\n")); err == nil {
+		t.Fatal("a string accepted for domain_lists")
+	}
+	if !slices.Contains(Keys(), "stats.domain_lists") || slices.Contains(FileOnlyTables, "stats") {
+		t.Fatal("stats.domain_lists is not a setting the admin interface can change")
 	}
 }

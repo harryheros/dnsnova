@@ -3,17 +3,21 @@
 // optional query log. Everything is held in memory only: nothing here is
 // ever written to disk, and a restart clears it.
 //
-// The domain lists hold no client addresses. To keep a name that only one
-// person visits off the list, each entry carries a 64-bit sketch of the
-// networks (IPv4 /24, IPv6 /48) that asked for it, hashed with a random key
-// that is replaced every hour and never stored. A name is shown only when
-// at least MinNetworks bits are set, which proves that at least that many
-// different networks asked for it within one hour.
+// The domain lists hold no client addresses. On a public server, to keep a
+// name that only one person visits off the list, each entry carries a
+// 64-bit sketch of the networks (IPv4 /24, IPv6 /48) that asked for it,
+// hashed with a random key that is replaced every hour and never stored. A
+// name is shown only when at least MinNetworks bits are set, which proves
+// that at least that many different networks asked for it within one hour.
 //
-// A private server (a home or an office) sees one or a few networks, so
-// there the sketch counts devices (an IPv4 address, an IPv6 /64) instead,
-// and MinDevices of them are enough: a name that only one device asks for
-// still never shows.
+// A private server (a home or an office) lists every name and keeps no
+// sketch. Its users are the administrator's own household or office, and
+// the administrator can run the query log anyway: a threshold there hid
+// names from no one but the administrator, and left the lists empty on a
+// server used by one device, or by a router asking for everyone.
+//
+// The lists can be turned off (stats.domain_lists): then no name is
+// counted, and what was counted is forgotten.
 package insight
 
 import (
@@ -32,10 +36,6 @@ import (
 // MinNetworks is how many different networks must ask for a domain within
 // one hour before it can appear on a list.
 const MinNetworks = 5
-
-// MinDevices is how many different devices must ask for a domain within
-// one hour on a private server (SetPrivate).
-const MinDevices = 2
 
 const (
 	shards    = 16
@@ -68,7 +68,8 @@ type shard struct {
 // Top counts names in hourly buckets.
 type Top struct {
 	sketch  bool        // whether entries need MinNetworks networks to be shown
-	devices atomic.Bool // private: devices are counted, MinDevices needed
+	private atomic.Bool // a private server: every name is shown, no sketch kept
+	off     atomic.Bool // nothing is counted (stats.domain_lists off)
 
 	live    [shards]shard
 	seed    maphash.Seed // per live hour; replaced at every roll
@@ -96,7 +97,7 @@ func NewTop(sketch bool, hours int, now time.Time) *Top {
 
 // Add counts key once, asked by ip.
 func (t *Top) Add(key string, ip netip.Addr) {
-	if key == "" {
+	if key == "" || t.off.Load() {
 		return
 	}
 	t.seedMu.RLock()
@@ -104,15 +105,17 @@ func (t *Top) Add(key string, ip netip.Addr) {
 	t.seedMu.RUnlock()
 	sh := &t.live[maphash.String(seed, key)%shards]
 	var bit uint64
-	if t.sketch {
-		p := NetworkOf(ip)
-		if t.devices.Load() {
-			p = DeviceOf(ip)
-		}
-		b := p.Addr().As16()
+	if t.sketch && !t.private.Load() {
+		b := NetworkOf(ip).Addr().As16()
 		bit = 1 << (maphash.Bytes(seed, b[:]) % 64)
 	}
 	sh.mu.Lock()
+	// Checked again under the lock: SetOn(false) sets off before it
+	// empties each shard under this lock, so nothing is added after it.
+	if t.off.Load() {
+		sh.mu.Unlock()
+		return
+	}
 	c := sh.m[key]
 	if c == nil {
 		if len(sh.m) >= shardCap {
@@ -197,9 +200,33 @@ func (t *Top) Reset(now time.Time) {
 	t.hour = now.Truncate(time.Hour)
 }
 
+// SetOn turns counting on or off (stats.domain_lists). Turned off, the
+// list forgets at once what it counted, so turning it back on cannot show
+// it, and counts nothing more; turned on again, it starts empty. Setting
+// it to what it already is changes nothing.
+func (t *Top) SetOn(on bool, now time.Time) {
+	if on != t.off.Load() {
+		return
+	}
+	if on {
+		t.Reset(now)
+		t.off.Store(false)
+		return
+	}
+	t.off.Store(true)
+	t.Reset(now)
+}
+
+// On reports whether names are counted.
+func (t *Top) On() bool { return !t.off.Load() }
+
 // List returns up to n entries for the hours that overlap the last span,
-// busiest first, including the current hour.
+// busiest first, including the current hour. With counting off it is
+// empty.
 func (t *Top) List(span time.Duration, now time.Time, n int) []Entry {
+	if t.off.Load() {
+		return []Entry{}
+	}
 	type acc struct {
 		count  uint64
 		spread int
@@ -232,13 +259,10 @@ func (t *Top) List(span time.Duration, now time.Time, n int) []Entry {
 		}
 		sh.mu.Unlock()
 	}
-	need := MinNetworks
-	if t.devices.Load() {
-		need = MinDevices
-	}
+	need := t.Threshold()
 	out := make([]Entry, 0, n)
 	for k, a := range sum {
-		if t.sketch && a.spread < need {
+		if a.spread < need {
 			continue
 		}
 		out = append(out, Entry{Name: k, Count: a.count})
@@ -255,31 +279,20 @@ func (t *Top) List(span time.Duration, now time.Time, n int) []Entry {
 	return out
 }
 
-// SetPrivate makes a list on a private server count devices rather than
-// networks (see the package comment). Hours already counted keep how they
-// were counted.
-func (t *Top) SetPrivate(on bool) { t.devices.Store(on) }
+// SetPrivate makes a list on a private server show every name and keep no
+// sketch (see the package comment). Names counted while private carry no
+// networks, so after a switch to public they are listed only once enough
+// networks have asked anew.
+func (t *Top) SetPrivate(on bool) { t.private.Store(on) }
 
-// Threshold says what a name needs to be listed: how many different
-// askers, and whether they are devices or networks.
-func (t *Top) Threshold() (n int, devices bool) {
-	if t.devices.Load() {
-		return MinDevices, true
+// Threshold is how many different networks must ask for a name within an
+// hour before it is listed: MinNetworks on a public server, 0 (every name)
+// on a private one and for a list kept without a sketch.
+func (t *Top) Threshold() int {
+	if !t.sketch || t.private.Load() {
+		return 0
 	}
-	return MinNetworks, false
-}
-
-// DeviceOf is the device an address is counted as on a private server: the
-// address itself for IPv4, its /64 for IPv6 (a device's addresses change
-// within it).
-func DeviceOf(ip netip.Addr) netip.Prefix {
-	ip = ip.Unmap()
-	bits := 64
-	if ip.Is4() {
-		bits = 32
-	}
-	p, _ := ip.Prefix(bits)
-	return p
+	return MinNetworks
 }
 
 // NetworkOf is the network an address is counted in: /24 for IPv4, /48

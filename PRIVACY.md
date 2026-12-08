@@ -64,7 +64,7 @@ is your responsibility.
 | Rate-limit state (per client address or network) | Memory | About a minute after the last query |
 | Configuration and its previous versions | `/etc/dnsnova/` | Until you delete them (10 versions are kept) |
 | Statistics history for the admin charts (totals and response times, no addresses or names) | Memory | The configured statistics retention (`stats.retention`: 24 hours, 7 days, or 30 days); lost on restart |
-| Most queried domains and domains that do not exist (domain and count only; see below) | Memory | The configured statistics retention; lost on restart |
+| Most queried domains and domains that do not exist (domain and count only; see below), unless `stats.domain_lists` is off | Memory | The configured statistics retention; lost on restart, and when `stats.domain_lists` is turned off |
 | Names whose answers failed DNSSEC validation (name, type, reason, count, first and last time; no client data) | Memory | The 200 most recent; lost on restart or when cleared on the DNSSEC page |
 | Networks that hit the rate limits (IPv4 /24, IPv6 /48, and a count) | Memory | 24 hours; lost on restart |
 | Status page check names (random token and protocol, no address) | Memory | 5 minutes |
@@ -92,22 +92,32 @@ Nothing about clients or queries.
 ## Domain lists
 
 The admin overview lists the most queried domains and the domains that do
-not exist. Names are reduced to the domain they belong to
+not exist (not those blocked by filtering). Names are reduced to the domain they belong to
 (`mail.example.com` counts as `example.com`), and reverse lookups are
-counted together. No client addresses are kept for these lists.
+counted together. No client addresses are kept for these lists, and they
+are held in memory only.
 
-A domain few people visit could still identify them, so a domain is listed
-only after at least five different networks (IPv4 /24, IPv6 /48) asked for
-it within one hour. This is counted without storing addresses: each domain
-carries a 64-bit sketch in which a network sets one bit, chosen by a hash
-with a random key. The key changes every hour and is never stored, so the
-sketch cannot be turned back into addresses; it is discarded with the hour.
+On a public server, a domain few people visit could still identify them,
+so a domain is listed only after at least five different networks (IPv4
+/24, IPv6 /48) asked for it within one hour. This is counted without
+storing addresses: each domain carries a 64-bit sketch in which a network
+sets one bit, chosen by a hash with a random key. The key changes every
+hour and is never stored, so the sketch cannot be turned back into
+addresses; it is discarded with the hour.
 
-A private server (`server.mode = "private"`, a home or an office) sees
-only one or a few networks, so it counts devices instead (an IPv4 address,
-an IPv6 /64) and lists a domain once two different devices asked for it
-within the hour. A domain that only one device looks up is still never
-listed. The counting is the same: no addresses are stored.
+A private server (`server.mode = "private"`, a home or an office) lists
+every domain. The people who use it are the administrator's own household
+or office, and the administrator can start the query log at any time, so a
+threshold would hide domains from no one but the administrator; it would
+only leave the lists empty on a server used by one device, or by a router
+that asks for everyone. (Until 2.2.7 a domain was listed there once two
+devices had asked for it.)
+
+To keep no domain lists at all, set `stats.domain_lists = false` (Settings
+› Logs & statistics). No domain is then counted, and what was counted is
+cleared at once, so the lists start empty when turned back on: nothing
+from the time they were off can be seen, by anyone. The public status page
+shows whether domains are counted, and which.
 
 ## Status page check
 

@@ -4,6 +4,58 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.2.7 (2026-12-08)
+
+**Domain lists on home and office servers, and a switch for them; no
+rate limiting of a home's own devices.** Nothing to change on upgrade.
+
+### Changed
+
+- **A private server lists every domain.** *Top Domains* and *Not Found*
+  listed a domain only once two devices had asked for it within an hour.
+  That hid domains from no one but the administrator, who can start the
+  query log at any time, and it left both lists empty on a server used by
+  one device, or by a router asking for everyone, which looked like a
+  fault. The lists still keep only domains and counts, never client
+  addresses. Public servers are unchanged: a domain is listed once 5
+  networks have asked for it within an hour.
+- The sign-in page's footer no longer names the license; its links
+  (*Homepage*, *Privacy*, *Report an issue*) are unchanged.
+
+### Added
+
+- **Domain lists can be turned off** (`stats.domain_lists`, *Settings ›
+  Logs & statistics*). Off, no domain is counted and the lists are
+  cleared at once, so turned back on they start empty: nothing from the
+  time they were off can be seen. The overview says the lists are off,
+  and the public status page says what they keep (*Domain rankings*).
+  API: `domain_lists` in `GET /stats`, `privacy.domain_lists` in
+  `GET /status` and `domain_lists` in `/status.json`; `list_by` is
+  `"networks"`, or `""` with `list_min` 0 on a private server.
+
+### Fixed
+
+- **Response rate limiting held up a home's own devices.** RRL, against
+  forged sources in reflection attacks, allowed 20 identical UDP answers a
+  second to each /24, with answers for nonexistent names counted
+  together. A home's or an office's devices share one /24, so more than
+  20 reverse lookups of private addresses, or blocked names, in a second
+  from all of them together got answers dropped (the device waits, then
+  asks again) or truncated (it asks again over TCP). Answers to private
+  (RFC 1918, RFC 4193) and link-local addresses are no longer limited:
+  they cannot reach a victim on the Internet. Public addresses, the
+  shared address space (100.64.0.0/10) and the server itself are limited
+  as before.
+- **Not Found listed names blocked by filtering.** They are answered
+  NXDOMAIN too, so with filtering on the list filled with ad domains, as
+  if they had failed. It now lists only names that do not exist; *Top
+  Domains* still counts both.
+- **With EDNS Client Subnet sending each client's own network**, the
+  overview's *Privacy* card said the source address was never forwarded,
+  and the top of the public status page said it was not forwarded. The
+  card now says only the network is (for example /24, /56), and the
+  status page leaves the claim to its table, which says which network.
+
 ## 2.2.6 (2026-12-03)
 
 **A query log that gives the name the room.** Nothing to change on

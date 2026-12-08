@@ -246,7 +246,8 @@ func checkZone(c *config.Config) string {
 	return m.WireName(append([]string{"check"}, strings.Split(strings.ToLower(c.TLS.Domains[0]), ".")...)...)
 }
 
-// applyRetention sizes the in-memory statistics to stats.retention.
+// applyRetention sizes the in-memory statistics to stats.retention, and
+// turns the domain lists on or off (stats.domain_lists).
 func (s *Server) applyRetention(c *config.Config) {
 	h := config.RetentionHours[c.Stats.Retention]
 	if h == 0 {
@@ -255,10 +256,14 @@ func (s *Server) applyRetention(c *config.Config) {
 	s.History.SetHours(h + 1)
 	s.Domains.SetHours(h)
 	s.NXDomains.SetHours(h)
-	// a home or office sees few networks: count devices there
+	// a home or office lists every domain (see package insight)
 	private := c.Server.Mode == config.ModePrivate
 	s.Domains.SetPrivate(private)
 	s.NXDomains.SetPrivate(private)
+	// off: nothing counted, what was counted forgotten; unchanged: kept
+	now := time.Now()
+	s.Domains.SetOn(c.Stats.DomainLists, now)
+	s.NXDomains.SetOn(c.Stats.DomainLists, now)
 }
 
 // ClearStats implements admin.Backend: it forgets the statistics and the

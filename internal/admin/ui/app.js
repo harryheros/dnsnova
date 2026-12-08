@@ -392,8 +392,7 @@ function signFooter() {
       h("a", { href: PROJECT, rel: "noopener noreferrer", target: "_blank" }, "Homepage"),
       h("a", { href: PROJECT + "/blob/main/PRIVACY.md", rel: "noopener noreferrer", target: "_blank" }, "Privacy"),
       h("a", { class: "outline", href: PROJECT + "/issues", rel: "noopener noreferrer", target: "_blank" }, "Report an issue")),
-    seg,
-    h("div", { class: "copy" }, "DNSNova · free software under the AGPL-3.0")));
+    seg));
 }
 
 // ---------- setup wizard ----------
@@ -1497,17 +1496,15 @@ function drawOverview(d, { range, metric, seg, mseg }) {
 
   // ---- the three lists ----
   const most = Math.max(1, ...(stats.top_domains || []).map((x) => x.count));
-  // what a name needs to be listed (fewer askers on a private server)
-  const need = stats.list_min || 5, by = stats.list_by || "networks";
-  const privacyNote = by === "devices"
-    ? `Only names queried by at least ${need} different devices are listed, so no single device's lookups are shown.`
-    : `Only names queried from at least ${need} different networks are listed, so no individual's browsing is shown.`;
-  const needShort = `${need}+ ${by}`;
-  const top = (stats.top_domains || []).length
-    ? card("s4", "Top Domains", "trophy", h("span", { class: "small muted", title: privacyNote }, "queried by " + needShort),
-      slots(stats.top_domains, SLOTS, (x, i) => h("li", { class: "slot" }, h("span", { class: "rank" }, i + 1), h("span", { class: "nm mono ellipsis", title: x.name }, x.name),
-        meter(x.count / most), h("span", { class: "num" }, fmt.short(x.count)), h("span", { class: "share" }, total ? fmt.pct(x.count / total) : "")), "toprows"))
-    : card("s4", "Top Domains", "trophy", null, h("p", { class: "empty small muted" }, "No domains yet. ", privacyNote));
+  const rule = domainListRule(stats);
+  const listsOff = () => h("p", { class: "empty small muted" }, "Domain lists are off, so no domains are counted. ", h("a", { href: DOMAIN_LISTS_LINK }, "Turn on"));
+  const emptyList = (note) => h("p", { class: "empty small muted" }, note, rule.note ? " " + rule.note : "");
+  const top = rule.off ? card("s4", "Top Domains", "trophy", null, listsOff())
+    : (stats.top_domains || []).length
+      ? card("s4", "Top Domains", "trophy", rule.short ? h("span", { class: "small muted", title: rule.note }, "queried by " + rule.short) : null,
+        slots(stats.top_domains, SLOTS, (x, i) => h("li", { class: "slot" }, h("span", { class: "rank" }, i + 1), h("span", { class: "nm mono ellipsis", title: x.name }, x.name),
+          meter(x.count / most), h("span", { class: "num" }, fmt.short(x.count)), h("span", { class: "share" }, total ? fmt.pct(x.count / total) : "")), "toprows"))
+      : card("s4", "Top Domains", "trophy", null, emptyList("No domains yet."));
 
   const upCard = rec ? recCard(rec) : !ups.length ? card("s4", "Upstream Resolvers", "shield", more("#/upstreams", "View upstreams"),
     h("p", { class: "empty small muted" }, "No upstream resolver is configured, so queries cannot be resolved. ", h("a", { href: "#/settings/dns?focus=recursion.enabled" }, "Enable recursion"), " or ", h("a", { href: "#/settings/dns?focus=upstream.primary" }, "add upstream resolvers"), "."))
@@ -1532,12 +1529,13 @@ function drawOverview(d, { range, metric, seg, mseg }) {
 
   // ---- details ----
   const topCard = (title, ic, list, emptyNote) => {
+    if (rule.off) return card("s3", title, ic, null, listsOff());
     const m = Math.max(1, ...list.map((x) => x.count));
-    if (!list.length) return card("s3", title, ic, null, h("p", { class: "empty small muted" }, emptyNote, " ", privacyNote));
+    if (!list.length) return card("s3", title, ic, null, emptyList(emptyNote));
     return card("s3", title, ic, null,
       slots(list, SLOTS, (x, i) => h("li", { class: "slot" }, h("span", { class: "rank" }, i + 1), h("span", { class: "nm mono ellipsis", title: x.name }, x.name),
         meter(x.count / m), h("span", { class: "num" }, fmt.short(x.count)))),
-      h("footer", { class: "dfoot" }, h("span", null, `Top ${Math.min(list.length, SLOTS)} of ${list.length}`), h("span", { class: "muted", title: privacyNote }, needShort)));
+      h("footer", { class: "dfoot" }, h("span", null, `Top ${Math.min(list.length, SLOTS)} of ${list.length}`), rule.short ? h("span", { class: "muted", title: rule.note }, rule.short) : h("span")));
   };
   const rej = Object.entries(stats.rejected).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
   const rejMax = Math.max(1, ...rej.map(([, v]) => v));
@@ -1567,7 +1565,7 @@ function drawOverview(d, { range, metric, seg, mseg }) {
     ["Archived queries", pv.query_log_days ? `${pv.query_log_days} days` : "Never", pv.query_log_days ? "warn" : "ok"],
     ["Source IP on disk", pv.query_log_days ? (pv.archive_full_ip_check === "checking" ? "Checking archived records" : pv.archive_full_ip_check === "failed" ? "Status unavailable" : pv.archive_full_ip_until ? `Masked; full in earlier files until ${pv.archive_full_ip_until}` : pv.archive_full_ip ? "Full" : "Masked") : "Never", pv.query_log_days ? "warn" : "ok"],
     ["dnstap export", pv.query_export ? "On" : "Off", pv.query_export ? "warn" : "ok"],
-    ["Source IP forwarded", "Never", "ok"],
+    ["Source IP forwarded", ...sourceForwarded(pv)],
     ["Telemetry", "None", "ok"],
   ];
   const privCard = card("s3", "Privacy", "shieldcheck", null,
@@ -1577,8 +1575,32 @@ function drawOverview(d, { range, metric, seg, mseg }) {
   const notServing = st.serves_dns === false ? h("p", { class: "notice warn s12" }, "DNS is not served yet: no address is set. Set the ", h("a", { href: "#/settings/encryption?focus=server.listen" }, "addresses to answer on"), ", and ", h("a", { href: "#/settings/dns" }, "where answers come from"), ".") : null;
   const staleNote = d.stale ? h("p", { class: "notice warn s12", role: "status" }, `Could not refresh (${d.stale}). The figures below are from ${fmt.time(new Date(d.at).toISOString(), "full")}.`) : null;
   return [h("div", { class: "dash" }, staleNote, notServing, k1, k2, k3, k4, chart, flow, top, upCard, evCard,
-    topCard("Not Found", "alert", stats.top_nxdomains || [], "NXDOMAIN names will appear here."),
+    topCard("Not Found", "alert", stats.top_nxdomains || [], "Names that do not exist (NXDOMAIN) will appear here; names blocked by filtering are not counted."),
     rejCard, certCard, privCard, capabilitiesCard(st, open))];
+}
+
+// sourceForwarded: what of a client's address the overview's Privacy card
+// says goes to upstreams or name servers: never the address; with EDNS
+// Client Subnet set to each client's own network, that network
+// (privacy.client_networks, bits of IPv4 and IPv6).
+function sourceForwarded(pv) {
+  const n = pv.client_networks || [];
+  return n.length ? [`Network only (/${n[0]}, /${n[1]})`, "warn"] : ["Never", "ok"];
+}
+
+// DOMAIN_LISTS_LINK opens Settings › Logs & statistics at the domain lists.
+const DOMAIN_LISTS_LINK = "#/settings/logs?focus=stats.domain_lists";
+
+// domainListRule: what the overview's Top Domains and Not Found show (see
+// PRIVACY.md). A public server lists a domain once enough networks have
+// asked for it, so no individual's browsing is shown; a private one lists
+// every domain; with stats.domain_lists off nothing is counted. note
+// explains the rule, short names it beside a list; both empty without one.
+function domainListRule(stats) {
+  if (stats.domain_lists === false) return { off: true, note: "", short: "" };
+  const need = stats.list_min || 0;
+  if (!need) return { off: false, note: "", short: "" };
+  return { off: false, note: `Only names queried from at least ${need} different networks are listed, so no individual's browsing is shown.`, short: `${need}+ networks` };
 }
 
 // capabilitiesCard: what this server runs, grouped, each with its actual
@@ -2866,7 +2888,7 @@ const SETTINGS = {
         { key: "access.deny", label: "Denied clients", type: "list", help: "Addresses or networks that never get a response, in either mode, such as 203.0.113.7 or 198.51.100.0/24. One per line." },
       ] },
       { title: "Abuse protection", fields: [
-        { key: "limits.rrl_rate", label: "Response rate limiting (RRL)", type: "number", help: "Identical responses per second to one network over UDP; prevents use of this server in reflection attacks. 0: off." },
+        { key: "limits.rrl_rate", label: "Response rate limiting (RRL)", type: "number", help: "Identical responses per second to one network over UDP (responses for nonexistent names count together); prevents use of this server in reflection attacks. Clients at private and link-local addresses are not limited: responses to them cannot reach anyone on the internet. 0: off." },
         { key: "limits.rrl_slip", adv: true, label: "RRL slip", type: "number", help: "Of the responses over the limit, every Nth is sent truncated so legitimate clients retry over TCP (0: drop all).", show: (v) => v["limits.rrl_rate"] > 0 },
         { key: "server.cookies", label: "DNS Cookies (client side)", type: "bool", help: "Clients that return a valid server cookie prove their address and are exempt from response rate limiting (RFC 7873). Nodes sharing one address need the same secrets/cookie-secret file. Authoritative-side cookies are under DNS & upstreams." },
         { key: "limits.block_any", label: "Refuse ANY queries", type: "bool", help: "ANY queries are mostly used for amplification attacks; legitimate software does not need them." },
@@ -2918,6 +2940,7 @@ const SETTINGS = {
     sections: [
       { title: "Statistics", action: ["Clear statistics", async () => { await api("POST", "/stats/clear"); toast("Statistics cleared"); }], fields: [
         { key: "stats.retention", label: "Statistics retention", type: "select", options: [["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]], help: "Held in memory only, so a restart clears them: counts, response times, and domain rankings, never client IP addresses." },
+        { key: "stats.domain_lists", label: "Domain lists", type: "bool", help: "Count domains for Top Domains and Not Found on the overview: names and counts only, never client IP addresses, in memory. A private server lists every domain; a public server lists a domain once 5 different networks have queried it within an hour. Off: no domain is counted, and the lists are cleared. The public status page shows which." },
       ] },
       { title: "Query archive", fields: [
         { key: "log.query_days", label: "Archived query retention", type: "days", choices: QUERY_DAYS, help: "Every query is written to disk (data_dir/querylog, one file per UTC day, compressed after the day) for audit and incident response. Turning off query archiving deletes the archived files. The public status page shows that it is on." },
@@ -3461,6 +3484,7 @@ const CHANGE_NOTES = {
     : from > to && to > 0 ? `Deletes the archived query files older than ${to} ${to === 1 ? "day" : "days"}.` : null,
   "log.query_full_ip": (from, to) => from && !to ? "Applies to queries archived from now on; files written until now keep full addresses until they are deleted." : null,
   "stats.retention": (from, to) => (RETENTION_HOURS[to] || 0) < (RETENTION_HOURS[from] || 0) ? "Drops the overview history older than that." : null,
+  "stats.domain_lists": (from, to) => from && !to ? "Clears Top Domains and Not Found now; turned back on, they start empty." : null,
 };
 
 function changeList(changes, labelOf = labelFor) {

@@ -37,7 +37,12 @@ type PublicInfo struct {
 	// this version was installed are not known to have no whole addresses
 	ArchiveFullIPCheck string `json:"archive_full_ip_check,omitempty"`
 	QueryExport        bool   `json:"query_export,omitempty"` // queries sent to a log collector (dnstap)
-	Recursion          bool   `json:"recursion"`              // resolves from the root servers, not through upstreams
+	// DomainLists: domains are counted, in memory and without addresses,
+	// for the administrator's Top Domains and Not Found (stats.domain_lists):
+	// every domain on a private server, on a public one only those asked
+	// for by 5 networks within an hour
+	DomainLists bool `json:"domain_lists"`
+	Recursion   bool `json:"recursion"` // resolves from the root servers, not through upstreams
 	// Locality: private locality is on (answers for where the visitor is,
 	// with nothing about the visitor sent)
 	Locality bool `json:"locality,omitempty"`

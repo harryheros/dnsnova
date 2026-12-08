@@ -162,6 +162,24 @@ function dcard(span, title, ic, ...body) {
     h("header", { class: "dhead" }, line(ic, 15), h("h2", null, title)), ...body);
 }
 
+// heroFacts: what the top of the page states, only what holds. With each
+// visitor's own network sent (EDNS Client Subnet), it does not say the
+// address stays here: the table below says what is sent.
+function heroFacts(info) {
+  return [
+    info.query_log || info.query_export ? null : "No query logging",
+    info.client_networks ? null : "Source IP address not forwarded",
+    "Open source",
+  ].filter(Boolean);
+}
+
+// domainRankings: what the administrator's lists of most queried and
+// nonexistent domains hold (stats.domain_lists), never with addresses.
+function domainRankings(info) {
+  if (!info.domain_lists) return "Not kept";
+  return info.mode === "private" ? "All domains, without IP addresses" : "Domains queried from 5+ networks, without IP addresses";
+}
+
 async function boot() {
   const app = document.getElementById("app");
   let info;
@@ -175,11 +193,7 @@ async function boot() {
   const state = !info.healthy ? ["err", "DNS not answering"] : info.domain && !info.encrypted ? ["warn", "Encrypted DNS not ready yet"] : ["ok", "Operating normally"];
   const checkBox = h("div", { class: "checkbox", "aria-live": "polite" });
 
-  const facts = [
-    info.query_log || info.query_export ? null : "No query logging",
-    "Source IP address not forwarded",
-    "Open source",
-  ].filter(Boolean);
+  const facts = heroFacts(info);
   const hero = h("section", { class: "card hero2 s12", "aria-label": "Status" },
     h("div", { class: "heroinfo" },
       h("span", { class: "pill " + state[0] }, h("span", { class: "dot " + state[0] }), state[1]),
@@ -209,6 +223,7 @@ async function boot() {
       info.query_log || info.query_log_kept_until ? "warn" : "ok"],
     ["Archived query retention", info.query_log_days ? `For ${info.query_log_days} ${info.query_log_days === 1 ? "day" : "days"}` : "Never", info.query_log_days ? "warn" : "ok"],
     ["dnstap export", info.query_export ? "On" : "Off", info.query_export ? "warn" : "ok"],
+    ["Domain rankings", domainRankings(info), "ok"],
     ["Source IP address on disk", !info.query_log_days ? "Never"
       : info.archive_full_ip_check === "checking" ? "Checking archived records"
       : info.archive_full_ip_check === "failed" ? "Archived IP address status unavailable"
@@ -223,7 +238,7 @@ async function boot() {
   ];
   const privacy = dcard("s6", "Data retention and privacy", "shield",
     h("dl", { class: "kvs" }, privRows.map(([k, v, c]) => h("div", null, h("dt", null, k), h("dd", { class: c }, v)))),
-    h("footer", { class: "dfoot" }, h("span", null, `Query counts and popular domains (queried by ${info.mode === "private" ? "2+ devices" : "5+ networks"}) are held in memory only.`), h("span")));
+    h("footer", { class: "dfoot" }, h("span", null, info.domain_lists ? "Query counts and domain rankings are held in memory only." : "Query counts are held in memory only."), h("span")));
   const about = dcard("s6", "About this server", "code",
     h("p", { class: "small", style: { margin: 0 } }, (info.recursion
       ? "Runs DNSNova, an open-source DNS resolver. It answers from its cache or resolves directly from authoritative name servers, which see this server\u2019s address, not yours." +

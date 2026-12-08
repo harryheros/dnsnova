@@ -560,7 +560,6 @@ details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 .signfoot .links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 20px; font-size: 13px; }
 .signfoot .links a { color: var(--muted); }
 .signfoot .links a.outline { color: var(--accent); border: 1px solid var(--accent); border-radius: 8px; padding: 3px 10px; }
-.signfoot .copy { width: 100%; font-size: 12px; color: var(--muted); }
 .iconseg { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--surface); }
 .iconseg button { width: 40px; height: 34px; display: inline-flex; align-items: center; justify-content: center; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--muted); cursor: pointer; }
 .iconseg button:first-child { border-left: 0; }

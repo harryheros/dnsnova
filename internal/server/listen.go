@@ -224,7 +224,8 @@ const workerIdle = 20 * time.Second
 //
 // RRL exists because a UDP source address can be forged, to aim answers at
 // a victim. A client that returned a valid DNS Cookie (RFC 7873) has shown
-// it receives answers at its address, so it is not limited this way. When
+// it receives answers at its address, so it is not limited this way; nor
+// is one at a private or link-local address (guard.RRL.Check). When
 // RRL slips, a client that sent a cookie gets BADCOOKIE with a fresh server
 // cookie instead of a truncated answer: it asks again over UDP with the
 // cookie, which then passes, rather than falling back to TCP.
@@ -283,7 +284,8 @@ func (s *Server) logQuery(st *state, ip netip.Addr, proto string, req []byte, re
 	rc := m.Rcode(res.Resp)
 	d := insight.Domain(name)
 	s.Domains.Add(d, ip)
-	if rc == m.RcodeNXDomain {
+	// Not Found: names that do not exist, not names a filter blocked
+	if rc == m.RcodeNXDomain && res.Source != stats.SourceBlocked {
 		s.NXDomains.Add(d, ip)
 	}
 	newDomain := s.observeNOD(d, name, ip, res)

@@ -175,6 +175,10 @@ type Config struct {
 	}
 	Stats struct {
 		Retention string // how far back statistics go: 24h, 7d or 30d (memory only)
+		// DomainLists counts domains for the overview's Top Domains and
+		// Not Found (domain and count, no addresses, in memory). false:
+		// nothing is counted, and what was is forgotten.
+		DomainLists bool
 	}
 	Log struct {
 		Queries bool // no longer used: the query log runs from the admin interface, in memory
@@ -274,6 +278,7 @@ func Defaults() *Config {
 	c.DoH.TrustedProxies = []netip.Prefix{netip.MustParsePrefix("127.0.0.0/8"), netip.MustParsePrefix("::1/128")}
 	c.Upstream.Bootstrap = []string{"1.1.1.1:53", "8.8.8.8:53"}
 	c.Stats.Retention = "7d"
+	c.Stats.DomainLists = true
 	c.Upstream.Parallel = 2
 	c.Upstream.Timeout = 3 * time.Second
 	c.Cache.Size = 100000
@@ -1115,6 +1120,7 @@ var fields = map[string]field{
 	"locality.country_sources":   strList(func(c *Config) *[]string { return &c.Locality.CountrySources }),
 	"locality.measure_path":      str(func(c *Config) *string { return &c.Locality.MeasurePath }),
 	"stats.retention":            str(func(c *Config) *string { return &c.Stats.Retention }),
+	"stats.domain_lists":         boolean(func(c *Config) *bool { return &c.Stats.DomainLists }),
 
 	"limits.client_qps":           number(func(c *Config) *float64 { return &c.Limits.ClientQPS }),
 	"limits.client_burst":         number(func(c *Config) *float64 { return &c.Limits.ClientBurst }),
