@@ -643,8 +643,8 @@ func TestUILongNamesDoNotWidenTables(t *testing.T) {
 		t.Errorf("fields with names are monospaced")
 	}
 	for want, n := range map[string]int{
-		`h("table", { class: "qlog" }`:                     2, // query log, new domains
-		`h("td", { class: "qcard" }`:                       2,
+		`h("table", { class: "qlog" }`:                     3, // query log, new domains, clients
+		`h("td", { class: "qcard" }`:                       3,
 		`h("td", { class: "mono small qname" }, nameLine(`: 2,
 		`h("div", { class: "qc-name mono" }, nameLine(`:    2,
 	} {
@@ -688,8 +688,8 @@ func TestUIQueryLogColumnsGiveTheNameRoom(t *testing.T) {
 			t.Errorf("app.css lacks %q", want)
 		}
 	}
-	if strings.Count(string(js), `class: "tablewrap qlogbox"`) != 2 {
-		t.Errorf("the query log and new domains do not switch to list entries by the card's width")
+	if strings.Count(string(js), `class: "tablewrap qlogbox"`) != 3 {
+		t.Errorf("the query log, new domains and clients do not switch to list entries by the card's width")
 	}
 	if !strings.Contains(string(js), `short ? "Allow" : "Add to filter allowlist"`) {
 		t.Errorf("the table's action is not short")

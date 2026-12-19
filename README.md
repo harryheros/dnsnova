@@ -2,7 +2,7 @@
 
 > A secure DNS resolver for home networks, offices, and multi-region public DNS services.
 
-[![Version](https://img.shields.io/badge/version-v2.3.0-blue.svg)](https://github.com/harryheros/dnsnova/releases)
+[![Version](https://img.shields.io/badge/version-v2.3.1-blue.svg)](https://github.com/harryheros/dnsnova/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20arm-lightgrey.svg)](#install)
 [![CI](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml/badge.svg)](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml)
@@ -65,7 +65,7 @@ The setup wizard creates an administrator account and guides you through access,
 
 ### Running it
 
-- **Web interface**: queries per second, response times, cache hit rate and traffic history, query flow by protocol, upstream and resolution health, top domains, and the state of every capability. Manage supported settings in the web interface, preview changes, and review configuration history; unsaved changes are kept until you apply or discard them. Some node-specific settings require access to the host configuration file.
+- **Web interface**: queries per second, response times, cache hit rate and traffic history, query flow by protocol, upstream and resolution health, top domains, optional per-client statistics (*Status › Clients*), and the state of every capability. Manage supported settings in the web interface, preview changes, and review configuration history; unsaved changes are kept until you apply or discard them. Some node-specific settings require access to the host configuration file.
 - **Newly observed domains**: reports, on its page and through alerts, a domain queried here for the first time in 30 to 60 days, often the first sign of phishing; one click adds it to the blocklist. Only hashes of the domains seen are kept; the recent detections themselves are listed by name.
 - **Alerts and monitoring**: Telegram, Discord, Slack or webhook notifications, a heartbeat for outside monitors, Prometheus metrics and a health check ([docs/alerts.md](./docs/alerts.md)).
 - **Diagnostics**: trace any lookup from the root, server by server; a DNSSEC page that lists validation failures and lets an administrator add exceptions (RFC 7646); an in-memory live capture that stops automatically; a wrong system clock, which breaks DNSSEC, is detected and its offset shown.

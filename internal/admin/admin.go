@@ -67,6 +67,8 @@ type Backend interface {
 	// ClientStats returns in-memory per-client query and privacy-blocking
 	// summaries (private mode with stats.per_client enabled).
 	ClientStats(limit int) (clients []insight.ClientSummary, on bool)
+	// HostsFiles describes local.hosts_files: names read, and problems.
+	HostsFiles() HostsFiles
 	// QueryLog is the in-memory query log.
 	QueryLog() *insight.QueryLog
 	// Archive keeps queries on disk (log.query_days).
@@ -772,4 +774,11 @@ func (a *Admin) putAlertDestination(w http.ResponseWriter, r *http.Request, c *c
 	}
 	a.log.Info("admin: alert destination "+what, "destination", name, "from", c.ip.String())
 	writeJSON(w, http.StatusOK, a.b.Alerts())
+}
+
+// HostsFiles is what local.hosts_files gave at their last reading.
+type HostsFiles struct {
+	Files    int      `json:"files"`
+	Names    int      `json:"names"`
+	Problems []string `json:"problems"`
 }

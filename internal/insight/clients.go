@@ -12,6 +12,10 @@ const (
 	maxTrackedClients   = 1024
 	maxBlockedPerClient = 64
 	topBlockedPerClient = 10
+	// evictBatch clients are dropped at once when the table is full, so
+	// the scan for the quietest ones runs once per evictBatch new clients
+	// (IPv6 privacy addresses change often) rather than for each.
+	evictBatch = maxTrackedClients / 16
 )
 
 // ClientSummary is one client's in-memory DNS query and privacy-blocking
@@ -87,16 +91,18 @@ func (c *ClientStats) Record(ip netip.Addr, group, domain string, blocked, byCNA
 	r := c.m[ip]
 	if r == nil {
 		if len(c.m) >= maxTrackedClients {
-			// Evict the oldest quiet client so active devices stay tracked.
-			var oldestIP netip.Addr
-			var oldestTime time.Time
-			for k, v := range c.m {
-				if oldestTime.IsZero() || v.lastSeen.Before(oldestTime) {
-					oldestIP, oldestTime = k, v.lastSeen
-				}
+			// Evict the quietest clients so active devices stay tracked.
+			type seen struct {
+				ip netip.Addr
+				t  time.Time
 			}
-			if oldestIP.IsValid() {
-				delete(c.m, oldestIP)
+			all := make([]seen, 0, len(c.m))
+			for k, v := range c.m {
+				all = append(all, seen{k, v.lastSeen})
+			}
+			sort.Slice(all, func(i, j int) bool { return all[i].t.Before(all[j].t) })
+			for _, e := range all[:min(evictBatch, len(all))] {
+				delete(c.m, e.ip)
 			}
 		}
 		r = &clientRec{domains: map[string]uint64{}}
@@ -116,11 +122,30 @@ func (c *ClientStats) Record(ip netip.Addr, group, domain string, blocked, byCNA
 			r.blockedGroup++
 		}
 		if domain != "" {
-			if _, exists := r.domains[domain]; exists || len(r.domains) < maxBlockedPerClient {
-				r.domains[domain]++
-			}
+			r.countDomain(domain)
 		}
 	}
+}
+
+// countDomain counts a blocked domain with the space-saving method: when
+// all slots are taken, the least counted domain gives its slot to the new
+// one, which inherits that count plus one. The most blocked domains so
+// stay listed however many others a device asks for; a count may be too
+// high by at most the count it inherited.
+func (r *clientRec) countDomain(domain string) {
+	if _, ok := r.domains[domain]; ok || len(r.domains) < maxBlockedPerClient {
+		r.domains[domain]++
+		return
+	}
+	var minName string
+	var minN uint64
+	for name, n := range r.domains {
+		if minName == "" || n < minN || (n == minN && name < minName) {
+			minName, minN = name, n
+		}
+	}
+	delete(r.domains, minName)
+	r.domains[domain] = minN + 1
 }
 
 // Snapshot returns up to limit clients ordered by blocked count descending,

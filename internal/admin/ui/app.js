@@ -63,6 +63,7 @@ const LINE = {
   shield: [["path", { d: "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" }]],
   bell: [["path", { d: "M10.268 21a2 2 0 0 0 3.464 0" }], ["path", { d: "M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326" }]],
   user: [["path", { d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" }], ["circle", { cx: 12, cy: 7, r: 4 }]],
+  monitor: [["rect", { x: 2, y: 4, width: 20, height: 13, rx: 2 }], ["path", { d: "M8 21h8M12 17v4" }]],
   compare: [["path", { d: "M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4" }]],
   filter: [["path", { d: "M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" }]],
   sliders: [["path", { d: "M20 7h-9M14 17H5" }], ["circle", { cx: 17, cy: 17, r: 3 }], ["circle", { cx: 7, cy: 7, r: 3 }]],
@@ -397,7 +398,7 @@ function signFooter() {
 
 // ---------- setup wizard ----------
 
-const WIZ_STEPS = ["Administrator", "Addresses", "Resolution", "Encrypted DNS", "Filtering", "Review"];
+const WIZ_STEPS = ["Administrator", "Access", "Resolution", "Encrypted DNS", "Filtering", "Review"];
 
 async function showWizard(code, codeRequired) {
   wizRun({ step: 0, code, codeRequired, cfg: null, hash: "", values: {}, addrs: [], clientIP: "" });
@@ -605,7 +606,7 @@ const WIZ_VIEWS = [
       boxes.length ? [option("some", "Chosen addresses", "Only the addresses selected below, for a server with several. Keep 127.0.0.1 selected so programs on this machine can use it too."), listBox] : null,
       option("local", "Only this server (encrypted DNS only)", "Unencrypted DNS stays on 127.0.0.1; clients connect over DoH, DoT, or DoQ. The most secure choice for a public resolver."));
     sync();
-    put(body, wizHead(w, "Access & listeners", "Who can use this resolver, and where it listens for unencrypted DNS (UDP and TCP, used by routers and most devices)."),
+    put(body, wizHead(w, "Access", "Who can use this resolver, and where it listens for unencrypted DNS (UDP and TCP, used by routers and most devices)."),
       h("h3", { class: "small", style: { margin: "4px 0 0" } }, "Who can use this resolver?"),
       audienceBox, lockNote,
       h("h3", { class: "small", style: { margin: "8px 0 0" } }, "Listen for unencrypted DNS on"),
@@ -880,7 +881,7 @@ function changedValues(before, after) {
 const NAV = [
   // every page is in the menu, also of a feature that is off: its page says
   // what it does and how to turn it on
-  ["Status", [["Overview", "overview", "home"], ["Upstreams", "upstreams", "upstreams"], ["Query log", "querylog", "querylog"], ["DNSSEC", "dnssec", "shieldcheck"], ["Newly observed domains", "newdomains", "sparkle"], ["Private locality", "locality", "pin"], ["Nodes", "nodes", "network"]]],
+  ["Status", [["Overview", "overview", "home"], ["Upstreams", "upstreams", "upstreams"], ["Query log", "querylog", "querylog"], ["Clients", "clients", "monitor"], ["DNSSEC", "dnssec", "shieldcheck"], ["Newly observed domains", "newdomains", "sparkle"], ["Private locality", "locality", "pin"], ["Nodes", "nodes", "network"]]],
   ["Settings", [["DNS & upstreams", "settings/dns", "dns"], ["Filtering", "settings/filter", "filter"], ["Addresses & encryption", "settings/encryption", "lock"], ["Access & limits", "settings/access", "shield"], ["Alerts", "settings/alerts", "bell"], ["Logs & statistics", "settings/logs", "file"], ["Admin", "settings/admin", "user"]]],
   ["Tools", [["Setup guide", "tools/guide", "phone"], ["Compare upstreams", "tools/lookup", "compare"], ["Trace a lookup", "tools/trace", "arrow"]]],
 ];
@@ -1084,7 +1085,7 @@ async function logout() {
 
 // "/" jumps to any page or setting.
 function searchBox() {
-  const input = h("input", { type: "search", placeholder: "Search settings", "aria-label": "Search settings and tools", autocomplete: "off", role: "combobox", "aria-expanded": "false", "aria-controls": "search-results" });
+  const input = h("input", { type: "search", placeholder: matchMedia("(max-width: 640px)").matches ? "Search" : "Search settings", "aria-label": "Search settings and tools", autocomplete: "off", role: "combobox", "aria-expanded": "false", "aria-controls": "search-results" });
   const list = h("div", { class: "results", id: "search-results", role: "listbox", hidden: true });
   let items = [], sel = 0;
   const index = () => {
@@ -1290,6 +1291,50 @@ function mergeEvents(events) {
   return out;
 }
 
+// eventWords says an event in words: the log message as a sentence and its
+// attributes (who, from where, which mode) as details, instead of the
+// service log's key=value line, which the tooltip still shows.
+const EVENT_TEXT = {
+  "dnsnova started": "DNSNova started",
+  "shutting down": "DNSNova stopped",
+  "configuration applied": "Settings applied",
+  "admin: login": "Signed in",
+  "admin: failed login": "Failed sign-in",
+  "admin: failed login (two-step code)": "Failed sign-in: wrong two-step code",
+  "admin: administrator created": "Administrator account created",
+  "admin: password changed": "Password changed",
+  "admin: two-step verification turned on": "Two-step verification turned on",
+  "admin: two-step verification turned off": "Two-step verification turned off",
+  "admin: statistics cleared": "Statistics cleared",
+  "admin: cache cleared": "Cache cleared",
+  "admin: query log started": "Live capture started",
+  "admin: query log stopped and cleared": "Live capture stopped and deleted",
+  "admin: query archive downloaded": "Query archive downloaded",
+  "admin: configuration history deleted": "Settings history deleted",
+  "admin: filter lists updated by hand": "Filter lists updated",
+  "control: filter lists updated via local socket": "Filter lists updated through the control socket",
+};
+const ATTR_WORDS = {
+  user: (v) => v,
+  from: (v) => "from " + v,
+  mode: (v) => v + " mode",
+  recursion: (v) => v === "true" ? "recursive resolution" : null,
+  upstreams: (v) => v === "1" ? "1 upstream" : v + " upstreams",
+  fallbacks: (v) => v === "0" ? null : v === "1" ? "1 fallback" : v + " fallbacks",
+  minutes: (v) => v + " min",
+  full_ip: (v) => v === "true" ? "full client addresses" : null,
+};
+function eventWords(e) {
+  const raw = e.text || e.message;
+  let text = EVENT_TEXT[raw];
+  if (!text) {
+    text = raw.replace(/^(admin|control): /, "").replace(/^tls: /, "TLS: ");
+    text = text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  const detail = (e.attrs || []).map(({ key, value }) => key in ATTR_WORDS ? ATTR_WORDS[key](value) : `${key.replace(/_/g, " ")} ${value}`).filter(Boolean).join(" \u00b7 ");
+  return { text, detail };
+}
+
 function eventIcon(e) {
   if (e.level === "error" || e.level === "warn") return "alert";
   const m = e.message;
@@ -1473,7 +1518,7 @@ function drawOverview(d, { range, metric, seg, mseg }) {
     total ? `median · 95th percentile ${fmt.ms(stats.latency.all.p95_ms)} ms` : "median, all answers", sparkline(bucket(ser, 48).map((p) => p.latency.p50_ms)));
 
   const parts = [["cache", (stats.answers.cache || 0) + (stats.answers.stale || 0), "var(--c1)", "cache"], ["upstream", stats.answers.upstream || 0, "var(--c2)", rec ? "resolved" : "upstream"],
-    ["local", stats.answers.local || 0, "var(--c4)", "local"], ["blocked", stats.answers.blocked || 0, "var(--warn)", "blocked"]].filter(([, v]) => v > 0);
+    ["local", stats.answers.local || 0, "var(--c4)", "local records"], ["blocked", stats.answers.blocked || 0, "var(--warn)", "blocked"]].filter(([, v]) => v > 0);
   const mix = h("div", null,
     h("div", { class: "mixbar", role: "img", "aria-label": parts.map(([, v, , n]) => `${n} ${fmt.pct(v / answered)}`).join(", ") },
       parts.map(([, v, c]) => { const e = h("span"); e.style.flex = String(v); e.style.background = c; return e; })),
@@ -1521,7 +1566,7 @@ function drawOverview(d, { range, metric, seg, mseg }) {
   const evCard = card("s4 last", "Recent Activity", "file", null,
     slots(merged, SLOTS, (e) => h("li", { class: "slot" },
       h("span", { class: "dot lit " + (e.level === "error" ? "err" : e.level === "warn" ? "warn" : eventIcon(e) === "sliders" || eventIcon(e) === "user" ? "cyan" : "ok") }),
-      h("span", { class: "nm ellipsis" + (e.level === "error" ? " err" : ""), title: e.message }, e.message),
+      ((w) => h("span", { class: "nm ellipsis" + (e.level === "error" ? " err" : ""), title: e.message }, w.text, w.detail ? h("span", { class: "muted" }, " \u00b7 " + w.detail) : null))(eventWords(e)),
       e.count > 1 ? h("span", { class: "count", title: `${e.count} times in a row` }, "×" + e.count) : h("span"),
       h("span", { class: "when", title: new Date(e.time).toString() }, fmt.ago(e.time)))
     , "actrows"),
@@ -1611,14 +1656,15 @@ function capabilitiesCard(st, open) {
   const enc = ["dot", "doq", "doh", "doh3"].filter((k) => open.includes(k)).map((k) => ({ dot: "DoT", doq: "DoQ", doh: "DoH", doh3: "DoH3" })[k]);
   const cache = [f.prefetch && "Prefetch", f.persist && "persistent", f.serve_stale && "serve stale"].filter(Boolean);
   const cl = state.cluster || {};
-  // [icon, name, state class, state text, link]
+  const hostsProblems = (st.hosts_files && st.hosts_files.problems) || [];
+  // [icon, name, state class, state text, link, tooltip]
   const groups = [
     ["Resolution & routing", [
       ["network", "Recursive resolution", f.recursion ? "ok" : "idle", f.recursion ? (f.fallback && f.upstreams ? "On \u00b7 upstream fallback" : "On") : "Off \u00b7 forwarding", "#/settings/dns?focus=recursion.enabled"],
       ["shieldcheck", "DNSSEC validation", f.dnssec ? "ok" : f.recursion ? "warn" : "idle", f.dnssec ? "Validating" : f.recursion ? "Off" : "Upstream resolvers", "#/dnssec"],
       ["pin", "Answer location", f.locality || f.ecs || f.ecs_clients ? "ok" : "idle", f.locality ? "Private locality \u00b7 " + plural(f.locality_exits, "exit") : f.ecs_clients ? "ECS \u00b7 each client\u2019s network" : f.ecs ? "ECS \u00b7 " + f.ecs : "This server", "#/locality"],
       ["layers", "Cache", cache.length ? "ok" : "idle", cache.length ? cache.join(" \u00b7 ") : "Standard", "#/settings/dns?focus=cache.prefetch"],
-      ["home", "Local zones", f.local_records + f.local_forward ? "ok" : "idle", f.local_records + f.local_forward ? [f.local_records && plural(f.local_records, "record"), f.local_forward && plural(f.local_forward, "forward zone")].filter(Boolean).join(" \u00b7 ") : "None", "#/settings/dns?focus=local.records"],
+      ["home", "Local zones", hostsProblems.length ? "warn" : f.local_records + f.local_hosts + f.local_forward ? "ok" : "idle", hostsProblems.length ? plural(hostsProblems.length, "hosts file problem") : f.local_records + f.local_hosts + f.local_forward ? [f.local_records && plural(f.local_records, "record"), f.local_hosts && plural(f.local_hosts, "hosts file name"), f.local_forward && plural(f.local_forward, "forward zone")].filter(Boolean).join(" \u00b7 ") : "None", "#/settings/dns?focus=local.records", hostsProblems.join("\n")],
     ]],
     ["Network & reliability", [
       ["lock", "Encrypted DNS", enc.length ? "ok" : "idle", enc.length ? enc.join(" \u00b7 ") : "Off", "#/settings/encryption"],
@@ -1640,8 +1686,8 @@ function capabilitiesCard(st, open) {
   return card("s12", "Capabilities", "sliders", null,
     h("div", { class: "capsbox" }, h("div", { class: "caps" }, groups.map(([title, items]) => h("section", { "aria-label": title },
       h("h3", null, title),
-      h("ul", null, items.map(([ic, name, cls, text, href]) => h("li", null,
-        h("a", { href }, line(ic, 16), h("span", { class: "cname" }, name),
+      h("ul", null, items.map(([ic, name, cls, text, href, tip]) => h("li", null,
+        h("a", { href, title: tip || null }, line(ic, 16), h("span", { class: "cname" }, name),
           h("span", { class: "cstate " + cls }, capParts(text, cls)))))))))));
 }
 
@@ -2436,7 +2482,8 @@ function qlTable(entries, withDate, pick) {
         actions(q).length ? h("div", { class: "qc-act" }, actions(q)) : null))))));
 }
 
-const fmtBytes = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+// Sizes on disk, in binary units as df and ls -h count them (1 GiB = 1024 MiB).
+const fmtBytes = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GiB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MiB" : Math.max(1, Math.round(n / 1024)) + " KiB";
 
 function queryLogPage(main) {
   const nav = state.nav;
@@ -2662,6 +2709,52 @@ function liveLogView(main, nav = state.nav) {
   filter.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(() => load(true), 250); });
   load(true);
   pageTimer(() => { if (st && st.on) load(false); }, 5000, nav);
+}
+
+// ---------- clients ----------
+
+// clientsPage lists stats.per_client: each device's queries and blocked
+// lookups, with the domains it was blocked from most.
+function clientsPage(main) {
+  const box = h("div", { style: { display: "flex", flexDirection: "column", gap: "16px" } }, h("p", { class: "muted" }, "Loading…"));
+  main.append(pageHead("Clients", "Status"), box);
+  const nav = state.nav;
+  const load = async () => {
+    try {
+      const r = await api("GET", "/clients?limit=500");
+      if (nav !== state.nav) return;
+      if (!r.on) {
+        fill(box, h("section", { class: "card" }, h("h2", null, "Per-client statistics are off"),
+          h("p", { style: { margin: 0 } }, "On a home or office server, DNSNova can count each device’s queries and blocked lookups, and the domains it was blocked from most. Kept in memory only, never on a public server."),
+          h("div", null, h("a", { class: "btn primary", href: "#/settings/logs?focus=stats.per_client" }, "Turn it on in Logs & statistics"))));
+        return;
+      }
+      const top = (c) => (c.top_blocked || []).slice(0, 3).map((e) => `${e.name} (${fmt.int(e.count)})`).join(", ");
+      const blocked = (c) => [fmt.int(c.blocked), c.blocked_cname ? `${fmt.int(c.blocked_cname)} CNAME` : ""].filter(Boolean).join(" \u00b7 ");
+      const table = r.clients.length ? h("div", { class: "tablewrap qlogbox" }, h("table", { class: "qlog" },
+        h("thead", null, h("tr", null, ["Client", "Queries", "Blocked", "Blocked most", "Group", "Last query"].map((t) => h("th", { scope: "col" }, t)))),
+        h("tbody", null, r.clients.map((c) => h("tr", null,
+          h("td", { class: "mono small" }, c.client),
+          h("td", { class: "mono small" }, fmt.int(c.queries)),
+          h("td", { class: "mono small" }, blocked(c)),
+          h("td", { class: "mono small qname" }, top(c) ? nameLine(top(c)) : "\u2014"),
+          h("td", { class: "small" }, c.group || "\u2014"),
+          h("td", { class: "small" }, fmt.ago(c.last_seen)),
+          h("td", { class: "qcard" },
+            h("div", { class: "qc-line qc-sub" }, h("span", { class: "num" }, fmt.ago(c.last_seen)), h("span", { class: "qc-who" }, c.group || "")),
+            h("div", { class: "qc-name mono" }, c.client),
+            h("div", { class: "qc-line" }, h("span", null, `${fmt.int(c.queries)} queries \u00b7 ${blocked(c)} blocked`)),
+            top(c) ? h("div", { class: "qc-line qc-sub" }, h("span", { class: "mono" }, top(c))) : null))))))
+        : h("p", { class: "empty small", style: { margin: 0 } }, "No queries yet.");
+      fill(box, h("section", { class: "card" },
+        h("div", { class: "pagehead" }, h("h2", null, `${fmt.int(r.clients.length)} ${r.clients.length === 1 ? "client" : "clients"}`),
+          h("a", { class: "btn", href: "#/settings/logs?focus=stats.per_client" }, "Settings")),
+        h("p", { class: "small muted", style: { margin: 0 } }, "Kept in memory only: a restart, turning the setting off, or clearing the statistics empties it.")),
+        h("section", { class: "card" }, table));
+    } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
+  };
+  load();
+  pageTimer(load, 10000);
 }
 
 // ---------- newly observed domains ----------
@@ -2940,8 +3033,8 @@ const SETTINGS = {
     sections: [
       { title: "Statistics", action: ["Clear statistics", async () => { await api("POST", "/stats/clear"); toast("Statistics cleared"); }], fields: [
         { key: "stats.retention", label: "Statistics retention", type: "select", options: [["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]], help: "Held in memory only, so a restart clears them: counts, response times, and domain rankings, never client IP addresses." },
-        { key: "stats.domain_lists", label: "Domain lists", type: "bool", help: "Count domains for Top Domains and Not Found on the overview: names and counts only, never client IP addresses, in memory. A private server lists every domain; a public server lists a domain once 5 different networks have queried it within an hour. Off: no domain is counted, and the lists are cleared. The public status page shows which." },
-        { key: "stats.per_client", label: "Per-client statistics (private mode)", type: "bool", help: "Keep bounded in-memory per-client query and blocked counts (including CNAME-cloaked trackers) for private home or office servers. Never written to disk and always off in public mode." },
+        { key: "stats.domain_lists", label: "Domain lists", type: "bool", help: "Top Domains and Not Found on the overview: names and counts only, in memory. A public server lists a domain once 5 networks have asked for it within an hour." },
+        { key: "stats.per_client", label: "Per-client statistics (private mode)", type: "bool", help: "Each device\u2019s queries and blocked lookups, on the Clients page. In memory only; never on a public server." },
       ] },
       { title: "Query archive", fields: [
         { key: "log.query_days", label: "Archived query retention", type: "days", choices: QUERY_DAYS, help: "Every query is written to disk (data_dir/querylog, one file per UTC day, compressed after the day) for audit and incident response. Turning off query archiving deletes the archived files. The public status page shows that it is on." },
@@ -2975,7 +3068,7 @@ const SETTINGS = {
 };
 
 const PAGES_BY_ROUTE = {
-  overview, upstreams: upstreamsPage, querylog: queryLogPage, newdomains: newDomainsPage, nodes: nodesPage, dnssec: dnssecPage, locality: localityPage, "tools/trace": tracePage, "tools/lookup": lookupPage, "tools/guide": guidePage,
+  overview, upstreams: upstreamsPage, querylog: queryLogPage, clients: clientsPage, newdomains: newDomainsPage, nodes: nodesPage, dnssec: dnssecPage, locality: localityPage, "tools/trace": tracePage, "tools/lookup": lookupPage, "tools/guide": guidePage,
   "settings/dns": (m) => settingsPage(m, "dns"),
   "settings/encryption": (m) => settingsPage(m, "encryption"),
   "settings/filter": (m) => settingsPage(m, "filter"),

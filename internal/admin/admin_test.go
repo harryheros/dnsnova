@@ -58,6 +58,7 @@ func (f *fake) Tops(time.Duration) Tops {
 	return Tops{Domains: []insight.Entry{{Name: "example.com", Count: 9}}}
 }
 func (f *fake) ClientStats(int) ([]insight.ClientSummary, bool) { return nil, false }
+func (f *fake) HostsFiles() HostsFiles                          { return HostsFiles{Problems: []string{}} }
 func (f *fake) QueryLog() *insight.QueryLog                     { return f.qlog }
 func (f *fake) Archive() *insight.Archive                       { return f.archive }
 func (f *fake) Dnstap() dnstap.State                            { return dnstap.State{} }
@@ -1005,7 +1006,7 @@ func TestStatusFeatures(t *testing.T) {
 		return e.do(e.c, "GET", "/api/v1/status", nil).body["features"].(map[string]any)
 	}
 	f := features()
-	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs ecs_clients locality locality_exits cluster anycast anycast_degraded local_forward local_records")
+	want := strings.Fields("recursion dnssec fallback upstreams filter groups rebinding cookies rrl name_cookies nod alerts status_page query_days dnstap prefetch persist serve_stale ecs ecs_clients locality locality_exits cluster anycast anycast_degraded local_forward local_records local_hosts")
 	if len(f) != len(want) {
 		t.Fatalf("features: %v", f)
 	}

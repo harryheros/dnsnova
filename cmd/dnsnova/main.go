@@ -70,7 +70,7 @@ func main() {
 			printConfigError(*cfgPath, err)
 			os.Exit(1)
 		}
-		for _, w := range snap.Warnings {
+		for _, w := range append(snap.Warnings, config.RuntimeWarnings(snap.Config)...) {
 			fmt.Fprintf(os.Stderr, "warning: %s\n", w)
 		}
 		if c := snap.Config; c.TLS.Certificate == "files" {

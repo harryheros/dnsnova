@@ -643,9 +643,8 @@ p.err:empty, div.err:empty, .problem:empty { display: none; }
   .main { padding: 0 16px 40px; }
   .topbar { margin: 0 -16px; padding: 10px 16px; min-height: 60px; }
   .topbar .sysstate .txt { display: none; }
-  .hero-head .wordmark { font-size: 39px; }
-  .hero-head .tagline { font-size: 16px; }
-  .hero-head .divider { display: none; }
+  /* The top bar already carries the name on a phone. */
+  .hero-head .wordmark, .hero-head .tagline, .hero-head .divider { display: none; }
   .hero-head .ident { margin-left: 0; justify-content: flex-start; }
 }
 

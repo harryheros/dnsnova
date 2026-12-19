@@ -16,11 +16,21 @@ import (
 // Size is how many events are kept.
 const Size = 200
 
-// Event is one log record.
+// Event is one log record. Msg is the record as one line, as in the
+// service log; Text and Attrs are its message and attributes apart, for
+// the admin interface to show them in words.
 type Event struct {
 	Time  time.Time `json:"time"`
 	Level string    `json:"level"` // info, warn, error
 	Msg   string    `json:"message"`
+	Text  string    `json:"text"`
+	Attrs []Attr    `json:"attrs,omitempty"`
+}
+
+// Attr is one attribute of an event's log record.
+type Attr struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
 }
 
 // Log is a ring of recent events. It is safe for concurrent use.
@@ -75,17 +85,19 @@ func (t *tee) Handle(ctx context.Context, r slog.Record) error {
 	if r.Level >= slog.LevelInfo && r.Message != "listening" {
 		var b strings.Builder
 		b.WriteString(r.Message)
+		var attrs []Attr
 		add := func(a slog.Attr) {
 			if a.Equal(slog.Attr{}) {
 				return
 			}
 			fmt.Fprintf(&b, " %s%s=%v", t.groups, a.Key, a.Value.Resolve())
+			attrs = append(attrs, Attr{Key: t.groups + a.Key, Value: fmt.Sprint(a.Value.Resolve())})
 		}
 		for _, a := range t.attrs {
 			add(a)
 		}
 		r.Attrs(func(a slog.Attr) bool { add(a); return true })
-		t.log.Add(Event{Time: r.Time, Level: level(r.Level), Msg: b.String()})
+		t.log.Add(Event{Time: r.Time, Level: level(r.Level), Msg: b.String(), Text: r.Message, Attrs: attrs})
 	}
 	if t.next.Enabled(ctx, r.Level) {
 		return t.next.Handle(ctx, r)

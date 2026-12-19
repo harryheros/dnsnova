@@ -78,7 +78,9 @@ type Server struct {
 	Domains, NXDomains, Limited *insight.Top
 	// Clients holds optional private-mode in-memory per-client query and
 	// blocked statistics (never written to disk, always off in public mode).
-	Clients    *insight.ClientStats
+	Clients *insight.ClientStats
+	// hosts is what local.hosts_files gave at the last reading.
+	hosts      hostsInfo
 	probes     probes
 	statusPage *admin.StatusPage
 
@@ -283,12 +285,15 @@ func (s *Server) ClearStats() {
 	s.Clients.Reset()
 }
 
-func localNames(c *config.Config) *resolver.LocalNames {
+func (s *Server) localNames(c *config.Config) *resolver.LocalNames {
 	recs, _ := config.ParseLocalRecords(c.Local.Records) // validated when loaded
+	var hosts []config.LocalRecord
+	var problems []string
 	if len(c.Local.HostsFiles) > 0 {
-		recs = append(recs, config.LoadHostsFiles(c.Local.HostsFiles)...)
+		hosts, problems = config.LoadHostsFilesReport(c.Local.HostsFiles)
 	}
-	return resolver.NewLocalNames(recs)
+	s.hosts.set(hosts, problems, s.Log)
+	return resolver.NewLocalNames(append(recs, hosts...))
 }
 
 func rebindingFrom(c *config.Config) *resolver.Rebinding {
@@ -298,14 +303,14 @@ func rebindingFrom(c *config.Config) *resolver.Rebinding {
 	return resolver.NewRebinding(c.Local.AllowPrivate)
 }
 
-func settingsFrom(c *config.Config, st *state) resolver.Settings {
+func (s *Server) settingsFrom(c *config.Config, st *state) resolver.Settings {
 	return resolver.Settings{
 		Forward:             st.fwd,
 		ServerID:            serverID(c),
 		Groups:              groupsFrom(c),
 		DDR:                 ddrFrom(c),
 		CheckZone:           checkZone(c),
-		Local:               localNames(c),
+		Local:               s.localNames(c),
 		Rebinding:           rebindingFrom(c),
 		CacheSize:           c.Cache.Size,
 		MinTTL:              c.Cache.MinTTL,
@@ -475,7 +480,7 @@ func (s *Server) Start() error {
 	}
 	s.Rec = recursor.New(recConfig(snap.Config), s.Log)
 	hostsFP := hostsFingerprint(snap.Config.Local.HostsFiles)
-	s.res = resolver.New(settingsFrom(snap.Config, st), s.exchanger(snap.Config, st), s.Stats)
+	s.res = resolver.New(s.settingsFrom(snap.Config, st), s.exchanger(snap.Config, st), s.Stats)
 	s.applyCookies(snap.Config)
 	s.loadCache(snap.Config) // before any listener: the first queries already find it
 	s.loadServers(snap.Config)
@@ -579,7 +584,7 @@ func (s *Server) Apply(snap *config.Snapshot) error {
 	commitCerts()
 	old := s.state.Swap(st)
 	s.snap.Store(snap)
-	s.res.SetSettings(settingsFrom(snap.Config, st))
+	s.res.SetSettings(s.settingsFrom(snap.Config, st))
 	s.applyCookies(snap.Config)
 	s.applyRetention(snap.Config)
 	s.QArchive.Configure(archiveSettings(snap.Config))
@@ -811,14 +816,19 @@ func (s *Server) syncListeners(c *config.Config) error {
 	var newAdminUnix *unixAdminListener
 	if c.Admin.UnixSocket != "" && (s.adminUnixL == nil || s.adminUnixL.path != c.Admin.UnixSocket) {
 		var err error
-		if newAdminUnix, err = s.listenAdminUnix(c.Admin.UnixSocket); err != nil {
+		if newAdminUnix, err = s.listenAdminUnix(c.Admin.UnixSocket); err != nil && s.sideListenerOptional("admin_unix", c.Admin.UnixSocket, err) {
+			// Like the admin interface: DNS is served without the
+			// control socket rather than not at all.
+			newAdminUnix = nil
+		} else if err != nil {
 			rollback()
 			if newDoH != nil {
 				newDoH.close()
 			}
 			return fmt.Errorf("listen admin unix %s: %w", c.Admin.UnixSocket, err)
+		} else {
+			changes = append(changes, change{undo: func() { newAdminUnix.close() }})
 		}
-		changes = append(changes, change{undo: func() { newAdminUnix.close() }})
 	}
 	if c.Metrics.Listen != "" && (s.metrics == nil || s.metrics.addr != c.Metrics.Listen) {
 		mux := http.NewServeMux()
@@ -895,8 +905,9 @@ func (s *Server) syncListeners(c *config.Config) error {
 	return nil
 }
 
-// sideListenerOptional reports whether the admin interface or the metrics
-// failing to bind addr may leave DNS running: at startup, and when a
+// sideListenerOptional reports whether the admin interface, its control
+// socket or the metrics failing to listen on addr may leave DNS running:
+// at startup, and when a
 // reload keeps the address it already had (the port is still taken). Only
 // a change made now to that address is refused. Another program on port
 // 9153 (a common metrics port) or 7000 stopped the whole server.
@@ -904,15 +915,22 @@ func (s *Server) sideListenerOptional(name, addr string, err error) bool {
 	if s.started {
 		if snap := s.snap.Load(); snap != nil {
 			prev := snap.Config.Metrics.Listen
-			if name == "admin" {
+			switch name {
+			case "admin":
 				prev = snap.Config.Admin.Listen
+			case "admin_unix":
+				prev = snap.Config.Admin.UnixSocket
 			}
 			if prev != addr {
 				return false
 			}
 		}
 	}
-	s.Log.Error(name+" not available: its address could not be bound; DNS is served without it, and it is tried again when the configuration is next applied", "addr", addr, "err", err)
+	what := "its address could not be bound"
+	if name == "admin_unix" {
+		what = "its socket could not be created"
+	}
+	s.Log.Error(name+" not available: "+what+"; DNS is served without it, and it is tried again when the configuration is next applied", "addr", addr, "err", err)
 	return true
 }
 

@@ -1472,6 +1472,10 @@ var RetentionHours = map[string]int{"24h": 24, "7d": 7 * 24, "30d": 30 * 24}
 type LocalRecord struct {
 	Name string // lowercase, no trailing dot
 	Addr netip.Addr
+	// Alias marks a hosts file name after the first on its line: it
+	// answers forward lookups, and the line's first name answers the
+	// reverse (PTR) lookup, as with the system resolver and dnsmasq.
+	Alias bool
 }
 
 // ParseLocalRecords reads entries like "nas.home 192.168.1.5". The same name

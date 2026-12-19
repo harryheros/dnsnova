@@ -18,7 +18,7 @@ const localTTLNames = 60
 // A name that is listed answers its A and AAAA records and has no records of
 // other types; "*.x" covers every name below x, and an exact entry wins over a
 // wildcard. Non-wildcard, non-unspecified entries also answer reverse PTR
-// lookups (*.in-addr.arpa and *.ip6.arpa).
+// lookups (*.in-addr.arpa and *.ip6.arpa), hosts file aliases excepted.
 type LocalNames struct {
 	exact map[string][]netip.Addr // wire-format name
 	wild  map[string][]netip.Addr // wire-format suffix, without the "*" label
@@ -47,7 +47,7 @@ func NewLocalNames(recs []config.LocalRecord) *LocalNames {
 		if !slices.Contains(l.exact[k], r.Addr) {
 			l.exact[k] = append(l.exact[k], r.Addr)
 		}
-		if r.Addr.IsValid() && !r.Addr.IsUnspecified() {
+		if r.Addr.IsValid() && !r.Addr.IsUnspecified() && !r.Alias {
 			arpa := reverseArpaWire(r.Addr)
 			target := k + "\x00"
 			if !slices.Contains(l.ptr[arpa], target) {

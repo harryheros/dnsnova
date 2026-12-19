@@ -299,7 +299,9 @@ listen = "127.0.0.1:9153"
 listen = "127.0.0.1:7000"
 # Local Unix domain socket for headless management (mode 0660; OS permissions
 # control access; serves read/control /api/v1/* endpoints without web UI or
-# sign-in). Works even when listen = "". Set only in this file.
+# sign-in). Works even when listen = "". Set only in this file. The
+# installed service can create it under /run/dnsnova only, for example
+# "/run/dnsnova/control.sock"; members of the dnsnova group may use it.
 unix_socket = ""
 
 [status]

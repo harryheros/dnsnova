@@ -124,9 +124,13 @@ block = ["tracker.example"]
 	if rA.Rcode != 0 || rA.AN != 1 {
 		t.Fatalf("nas.lan A: rcode=%d an=%d", rA.Rcode, rA.AN)
 	}
+	// The line's first name answers the reverse lookup; the alias does not.
 	rPTR := ask("10.1.168.192.in-addr.arpa", m.TypePTR)
-	if rPTR.Rcode != 0 || rPTR.AN != 2 {
-		t.Fatalf("192.168.1.10 PTR: rcode=%d an=%d (want 2 for nas.lan + nas)", rPTR.Rcode, rPTR.AN)
+	if rPTR.Rcode != 0 || rPTR.AN != 1 {
+		t.Fatalf("192.168.1.10 PTR: rcode=%d an=%d (want 1: nas.lan, not the alias nas)", rPTR.Rcode, rPTR.AN)
+	}
+	if rA := ask("nas", m.TypeA); rA.Rcode != 0 || rA.AN != 1 {
+		t.Fatalf("alias nas A: rcode=%d an=%d", rA.Rcode, rA.AN)
 	}
 
 	// 2. Filtered query + allowed query for per-client stats.

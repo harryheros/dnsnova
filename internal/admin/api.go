@@ -320,6 +320,7 @@ func (a *Admin) status(w http.ResponseWriter, r *http.Request, c *call) {
 			"private_ptr_answered":  true,
 		},
 		"features":       a.features(cfg),
+		"hosts_files":    hostsShown(a.b.HostsFiles()),
 		"anycast_checks": a.b.AnycastChecks(),
 		"warnings":       nonNil(snap.Warnings),
 	})
@@ -369,7 +370,13 @@ func (a *Admin) features(c *config.Config) map[string]any {
 		"anycast_degraded": a.anycastDegraded(),
 		"local_forward":    len(c.Local.Forward),
 		"local_records":    len(c.Local.Records),
+		"local_hosts":      a.b.HostsFiles().Names,
 	}
+}
+
+func hostsShown(h HostsFiles) HostsFiles {
+	h.Problems = nonNil(h.Problems)
+	return h
 }
 
 func nonNil[T any](s []T) []T {

@@ -4,6 +4,67 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.3.1 (2026-12-19)
+
+**A control socket that can no longer stop DNS, hosts files that say when
+something is wrong, and a page for per-client statistics.** With the
+installed service, put `admin.unix_socket` under `/run/dnsnova` (for example
+`/run/dnsnova/control.sock`): reinstall, or add `RuntimeDirectory=dnsnova`
+and `RuntimeDirectoryMode=0750` to the unit.
+
+### Fixed
+
+- **The control socket could keep DNS from starting.** The installed
+  service's sandbox lets it write only to `/etc/dnsnova` and
+  `/var/lib/dnsnova`, so a socket anywhere else, `/run/dnsnova` included,
+  could not be created; and a socket that could not be created stopped the
+  whole server at startup, which the service then restarted over and over,
+  while `dnsnova -t` said the file was fine. The service now has
+  `/run/dnsnova` (open to the `dnsnova` group only), DNS is served without
+  the socket when it cannot be made (as with the admin interface), and
+  `dnsnova -t` warns about a directory it cannot write to.
+- **Making the control socket changed the process umask** for every
+  goroutine for a moment, and an existing file at its path was deleted
+  whatever it was. Only a stale socket is now replaced, and the socket gets
+  its mode once made. A reload that moved the socket away and straight back
+  could have the old one's shutdown delete the new socket.
+- **Hosts file aliases answered reverse lookups.** `192.168.1.20
+  printer.home printer` gave two PTR records, the second the bare name
+  `printer.`. As with the system resolver and dnsmasq, only the first name
+  on a line answers the reverse lookup now; aliases answer forward lookups.
+- **Hosts files that could not be used said nothing.** A missing or
+  unreadable file, one over 4 MiB (cut short), or a line over 256 KiB (the
+  rest of the file ignored) is now logged once, shown on the overview's
+  *Local zones*, and reported by `dnsnova -t`. *Local zones* also counts the
+  names read from hosts files; it showed only `local.records`.
+- **A device's most blocked domains could be missing** from its per-client
+  list: after 64 different blocked domains, new ones were not counted at
+  all. The list now keeps the most blocked ones however many others there
+  are. A full client table drops its quietest clients 64 at a time instead
+  of searching it again for every new client.
+
+### Added
+
+- **Clients** page (*Status › Clients*) with per-client statistics: each
+  device's queries, blocked lookups and the domains it was blocked from
+  most. Turning on `stats.per_client` used to show nothing in the
+  interface.
+- `hosts_files` (`{"files", "names", "problems"}`) and `features.local_hosts`
+  in `GET /status`; events carry their `text` and `attrs` apart.
+
+### Changed
+
+- *Recent Activity* on the overview says what happened in words
+  ("Signed in · admin · from 192.0.2.7") instead of the service log's
+  key=value line, which its tooltip still shows.
+- The setup step and its heading have one name (*Access*); the help for
+  *Domain lists* and *Per-client statistics* is shorter; on a phone the
+  overview no longer repeats the name and tagline under the top bar, and
+  the search box says *Search*. The answer mix says *local records* for
+  answers from local zones, not *local*.
+- The query archive's size on disk is in KiB, MiB and GiB; it was a binary
+  size labeled KB, MB and GB.
+
 ## 2.3.0 (2026-12-19)
 
 **Hot-reloading hosts files with automatic reverse PTR, opt-in per-client

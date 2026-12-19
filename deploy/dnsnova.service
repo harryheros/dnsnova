@@ -25,6 +25,9 @@ NoNewPrivileges=yes
 # Sandbox: read-only system, writable configuration and data directories.
 ProtectSystem=strict
 ReadWritePaths=/etc/dnsnova /var/lib/dnsnova
+# /run/dnsnova, for admin.unix_socket: only the dnsnova group may enter.
+RuntimeDirectory=dnsnova
+RuntimeDirectoryMode=0750
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

@@ -16,7 +16,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/harryheros/dnsnova/internal/admin"
@@ -123,22 +122,45 @@ func (l *adminListener) close() {
 // domain socket (mode 0660).
 type unixAdminListener struct {
 	path string
-	ln   net.Listener
+	fi   os.FileInfo // the socket file this listener made
+	ln   *net.UnixListener
 	srv  *http.Server
 }
 
+// listenAdminUnix opens the control socket at sockPath. Only a stale socket
+// at that path is replaced, never another kind of file; the process umask
+// is left alone (it is shared by every goroutine), and the socket gets its
+// mode right after it is made: until then the usual umask leaves it
+// writable, and so connectable, by its owner only.
 func (s *Server) listenAdminUnix(sockPath string) (*unixAdminListener, error) {
-	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o750); err != nil {
 		return nil, err
 	}
-	_ = os.Remove(sockPath)
-	old := syscall.Umask(0o117)
-	ln, err := net.Listen("unix", sockPath)
-	syscall.Umask(old)
+	if fi, err := os.Lstat(sockPath); err == nil {
+		if fi.Mode()&os.ModeSocket == 0 {
+			return nil, fmt.Errorf("%s exists and is not a socket", sockPath)
+		}
+		if err := os.Remove(sockPath); err != nil {
+			return nil, err
+		}
+	}
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: sockPath, Net: "unix"})
 	if err != nil {
 		return nil, err
 	}
-	_ = os.Chmod(sockPath, 0o660)
+	// Removed by close, and only if it is still this listener's socket: a
+	// reload may already have put a new socket at the same path.
+	ln.SetUnlinkOnClose(false)
+	if err := os.Chmod(sockPath, 0o660); err != nil {
+		ln.Close()
+		_ = os.Remove(sockPath)
+		return nil, err
+	}
+	fi, err := os.Lstat(sockPath)
+	if err != nil {
+		ln.Close()
+		return nil, err
+	}
 	srv := &http.Server{
 		Handler:           admin.NewControlHandler(s, s.Log),
 		ReadHeaderTimeout: 5 * time.Second,
@@ -148,7 +170,7 @@ func (s *Server) listenAdminUnix(sockPath string) (*unixAdminListener, error) {
 	}
 	go srv.Serve(ln)
 	s.Log.Info("listening", "proto", "admin_unix", "path", sockPath)
-	return &unixAdminListener{path: sockPath, ln: ln, srv: srv}, nil
+	return &unixAdminListener{path: sockPath, fi: fi, ln: ln, srv: srv}, nil
 }
 
 func (l *unixAdminListener) close() {
@@ -156,7 +178,9 @@ func (l *unixAdminListener) close() {
 	defer cancel()
 	_ = l.srv.Shutdown(ctx)
 	_ = l.ln.Close()
-	_ = os.Remove(l.path)
+	if cur, err := os.Lstat(l.path); err == nil && os.SameFile(cur, l.fi) {
+		_ = os.Remove(l.path)
+	}
 }
 
 // adminPlain serves the admin interface over plain HTTP, which carries the
