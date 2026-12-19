@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/harryheros/dnsnova/internal/admin"
@@ -116,6 +117,46 @@ func (l *adminListener) close() {
 	defer cancel()
 	l.plain.Shutdown(ctx)
 	l.secure.Shutdown(ctx)
+}
+
+// unixAdminListener serves the headless local JSON control API on a Unix
+// domain socket (mode 0660).
+type unixAdminListener struct {
+	path string
+	ln   net.Listener
+	srv  *http.Server
+}
+
+func (s *Server) listenAdminUnix(sockPath string) (*unixAdminListener, error) {
+	if err := os.MkdirAll(filepath.Dir(sockPath), 0o755); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(sockPath)
+	old := syscall.Umask(0o117)
+	ln, err := net.Listen("unix", sockPath)
+	syscall.Umask(old)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(sockPath, 0o660)
+	srv := &http.Server{
+		Handler:           admin.NewControlHandler(s, s.Log),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	go srv.Serve(ln)
+	s.Log.Info("listening", "proto", "admin_unix", "path", sockPath)
+	return &unixAdminListener{path: sockPath, ln: ln, srv: srv}, nil
+}
+
+func (l *unixAdminListener) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = l.srv.Shutdown(ctx)
+	_ = l.ln.Close()
+	_ = os.Remove(l.path)
 }
 
 // adminPlain serves the admin interface over plain HTTP, which carries the
@@ -415,6 +456,9 @@ func (s *Server) Listeners() map[string][]string {
 	if s.adminL != nil {
 		add("admin", s.adminL.ln.Addr().String())
 	}
+	if s.adminUnixL != nil {
+		add("admin_unix", s.adminUnixL.path)
+	}
 	for _, v := range out {
 		slices.Sort(v)
 	}
@@ -458,3 +502,11 @@ func (s *Server) Anycast() string { return s.anycastState() }
 
 // Archive implements admin.Backend.
 func (s *Server) Archive() *insight.Archive { return s.QArchive }
+
+// ClientStats implements admin.Backend.
+func (s *Server) ClientStats(limit int) ([]insight.ClientSummary, bool) {
+	if !s.Clients.On() {
+		return nil, false
+	}
+	return s.Clients.Snapshot(limit), true
+}

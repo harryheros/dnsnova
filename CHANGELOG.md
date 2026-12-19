@@ -4,6 +4,42 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.3.0 (2026-12-19)
+
+**Hot-reloading hosts files with automatic reverse PTR, opt-in per-client
+blocking statistics in private mode, and a local Unix socket control API
+for headless deployments.** Nothing to change on upgrade.
+
+### Added
+
+- **Hot-reloading hosts files and automatic reverse PTR**
+  (`local.hosts_files`, file-only). Point DNSNova at one or more standard
+  `/etc/hosts`-style files (such as DHCP lease tables written by a router):
+  changes are picked up automatically without restarting or clearing the
+  answer cache. Both `local.records` and `local.hosts_files` now answer
+  reverse `PTR` lookups (`in-addr.arpa` and `ip6.arpa`) automatically
+  alongside forward `A` and `AAAA` records.
+- **Per-client blocking statistics in private mode** (`stats.per_client`,
+  off by default, *Settings › Logs & statistics*). Strictly disabled in
+  public mode and kept in memory only (never written to disk): tracks
+  per-client query counts, total blocks, CNAME-cloaking blocks, group
+  blocks, and top blocked domains, exposed at `GET /api/v1/clients`.
+  Cleared immediately when turned off or on `POST /api/v1/stats/clear`.
+- **Local Unix domain socket control API** (`admin.unix_socket`,
+  file-only, mode `0660`). Exposes read and control `/api/v1/*` endpoints
+  (status, stats, clients, upstreams, events, querylog, nod, dnssec,
+  cache/clear, stats/clear, tools/lookup, tools/trace, filter/why,
+  filter/update) over HTTP on a local Unix socket without the web UI,
+  accounts, setup code, or CSRF. Access is gated by OS file permissions,
+  and it runs cleanly even when `admin.listen = ""` for headless
+  integrations.
+
+### Changed
+
+- **Go 1.27.5 and dependency updates.** Updated the Go module target to
+  `1.27.5` and upgraded `quic-go` (`v0.66.0`) and
+  `golang.org/x/{crypto,net,sys,text}` to their latest releases.
+
 ## 2.2.7 (2026-12-08)
 
 **Domain lists on home and office servers, and a switch for them; no

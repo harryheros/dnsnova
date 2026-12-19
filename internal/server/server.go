@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
-	"github.com/harryheros/dnsnova/internal/alert"
 	"log/slog"
 	"net"
 	"net/http"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/harryheros/dnsnova/internal/admin"
+	"github.com/harryheros/dnsnova/internal/alert"
 	"github.com/harryheros/dnsnova/internal/config"
 	"github.com/harryheros/dnsnova/internal/cookie"
 	m "github.com/harryheros/dnsnova/internal/dnsmsg"
@@ -76,8 +76,11 @@ type Server struct {
 	// Domains, NXDomains and Limited count popular domains, domains that
 	// do not exist and networks that hit the limits, in memory only.
 	Domains, NXDomains, Limited *insight.Top
-	probes                      probes
-	statusPage                  *admin.StatusPage
+	// Clients holds optional private-mode in-memory per-client query and
+	// blocked statistics (never written to disk, always off in public mode).
+	Clients    *insight.ClientStats
+	probes     probes
+	statusPage *admin.StatusPage
 
 	// Rec resolves names itself while recursion is on.
 	Rec          *recursor.Recursor
@@ -112,6 +115,7 @@ type Server struct {
 	lastFindings []string // security self-check, as last logged
 	admin        *admin.Admin
 	adminL       *adminListener
+	adminUnixL   *unixAdminListener
 
 	// Certs provides the certificate for DoT, DoQ and DoH (set up by Start).
 	Certs *tlsmgr.Manager
@@ -159,6 +163,7 @@ func New(store *config.Store, log *slog.Logger) (*Server, error) {
 		Domains:     insight.NewTop(true, 168, time.Now()),
 		NXDomains:   insight.NewTop(true, 168, time.Now()),
 		Limited:     insight.NewTop(false, 24, time.Now()),
+		Clients:     insight.NewClientStats(),
 		QLog:        insight.NewQueryLog(),
 		QArchive:    insight.NewArchive(),
 		Tap:         dnstap.New(),
@@ -264,6 +269,7 @@ func (s *Server) applyRetention(c *config.Config) {
 	now := time.Now()
 	s.Domains.SetOn(c.Stats.DomainLists, now)
 	s.NXDomains.SetOn(c.Stats.DomainLists, now)
+	s.Clients.SetOn(private && c.Stats.PerClient)
 }
 
 // ClearStats implements admin.Backend: it forgets the statistics and the
@@ -274,10 +280,14 @@ func (s *Server) ClearStats() {
 	s.Domains.Reset(now)
 	s.NXDomains.Reset(now)
 	s.Limited.Reset(now)
+	s.Clients.Reset()
 }
 
 func localNames(c *config.Config) *resolver.LocalNames {
 	recs, _ := config.ParseLocalRecords(c.Local.Records) // validated when loaded
+	if len(c.Local.HostsFiles) > 0 {
+		recs = append(recs, config.LoadHostsFiles(c.Local.HostsFiles)...)
+	}
 	return resolver.NewLocalNames(recs)
 }
 
@@ -464,6 +474,7 @@ func (s *Server) Start() error {
 		return err
 	}
 	s.Rec = recursor.New(recConfig(snap.Config), s.Log)
+	hostsFP := hostsFingerprint(snap.Config.Local.HostsFiles)
 	s.res = resolver.New(settingsFrom(snap.Config, st), s.exchanger(snap.Config, st), s.Stats)
 	s.applyCookies(snap.Config)
 	s.loadCache(snap.Config) // before any listener: the first queries already find it
@@ -509,6 +520,7 @@ func (s *Server) Start() error {
 	go s.Certs.Run(s.ctx)
 	go s.recordHistory()
 	go s.cacheSaver()
+	go s.watchHostsFiles(hostsFP)
 	if err := s.startCluster(snap.Config); err != nil {
 		s.closeAllLocked()
 		return err
@@ -796,6 +808,18 @@ func (s *Server) syncListeners(c *config.Config) error {
 			changes = append(changes, change{undo: func() { newAdmin.close() }})
 		}
 	}
+	var newAdminUnix *unixAdminListener
+	if c.Admin.UnixSocket != "" && (s.adminUnixL == nil || s.adminUnixL.path != c.Admin.UnixSocket) {
+		var err error
+		if newAdminUnix, err = s.listenAdminUnix(c.Admin.UnixSocket); err != nil {
+			rollback()
+			if newDoH != nil {
+				newDoH.close()
+			}
+			return fmt.Errorf("listen admin unix %s: %w", c.Admin.UnixSocket, err)
+		}
+		changes = append(changes, change{undo: func() { newAdminUnix.close() }})
+	}
 	if c.Metrics.Listen != "" && (s.metrics == nil || s.metrics.addr != c.Metrics.Listen) {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/metrics", s.handleMetrics)
@@ -861,6 +885,12 @@ func (s *Server) syncListeners(c *config.Config) error {
 			go old.close()
 		}
 		s.adminL = newAdmin
+	}
+	if newAdminUnix != nil || c.Admin.UnixSocket == "" {
+		if old := s.adminUnixL; old != nil {
+			go old.close()
+		}
+		s.adminUnixL = newAdminUnix
 	}
 	return nil
 }
@@ -1011,6 +1041,10 @@ func (s *Server) closeAllLocked() {
 	if s.adminL != nil {
 		s.adminL.close()
 		s.adminL = nil
+	}
+	if s.adminUnixL != nil {
+		s.adminUnixL.close()
+		s.adminUnixL = nil
 	}
 }
 

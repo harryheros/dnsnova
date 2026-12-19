@@ -2941,6 +2941,7 @@ const SETTINGS = {
       { title: "Statistics", action: ["Clear statistics", async () => { await api("POST", "/stats/clear"); toast("Statistics cleared"); }], fields: [
         { key: "stats.retention", label: "Statistics retention", type: "select", options: [["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"]], help: "Held in memory only, so a restart clears them: counts, response times, and domain rankings, never client IP addresses." },
         { key: "stats.domain_lists", label: "Domain lists", type: "bool", help: "Count domains for Top Domains and Not Found on the overview: names and counts only, never client IP addresses, in memory. A private server lists every domain; a public server lists a domain once 5 different networks have queried it within an hour. Off: no domain is counted, and the lists are cleared. The public status page shows which." },
+        { key: "stats.per_client", label: "Per-client statistics (private mode)", type: "bool", help: "Keep bounded in-memory per-client query and blocked counts (including CNAME-cloaked trackers) for private home or office servers. Never written to disk and always off in public mode." },
       ] },
       { title: "Query archive", fields: [
         { key: "log.query_days", label: "Archived query retention", type: "days", choices: QUERY_DAYS, help: "Every query is written to disk (data_dir/querylog, one file per UTC day, compressed after the day) for audit and incident response. Turning off query archiving deletes the archived files. The public status page shows that it is on." },
@@ -3485,6 +3486,7 @@ const CHANGE_NOTES = {
   "log.query_full_ip": (from, to) => from && !to ? "Applies to queries archived from now on; files written until now keep full addresses until they are deleted." : null,
   "stats.retention": (from, to) => (RETENTION_HOURS[to] || 0) < (RETENTION_HOURS[from] || 0) ? "Drops the overview history older than that." : null,
   "stats.domain_lists": (from, to) => from && !to ? "Clears Top Domains and Not Found now; turned back on, they start empty." : null,
+  "stats.per_client": (from, to) => from && !to ? "Clears per-client statistics from memory immediately." : null,
 };
 
 function changeList(changes, labelOf = labelFor) {

@@ -85,6 +85,7 @@ var (
 // Resolver is safe for concurrent use.
 type Resolver struct {
 	set     atomic.Pointer[Settings]
+	local   atomic.Pointer[LocalNames]
 	filter  atomic.Pointer[filter.Set]
 	cookies atomic.Pointer[cookie.Jar]
 	ups     atomic.Pointer[upHolder]
@@ -132,6 +133,7 @@ func (r *Resolver) SetSettings(s Settings) {
 		r.set.Store(&s)
 	}
 	r.cache.setSize(s.CacheSize)
+	r.local.Store(s.Local)
 	if old == nil || old.UpstreamConcurrency != s.UpstreamConcurrency {
 		if s.UpstreamConcurrency > 0 {
 			ch := make(chan struct{}, s.UpstreamConcurrency)
@@ -145,6 +147,10 @@ func (r *Resolver) SetSettings(s Settings) {
 func samePolicy(a, b *SubnetPolicy) bool {
 	return a == nil && b == nil || a != nil && b != nil && *a == *b
 }
+
+// SetLocalNames atomically replaces local DNS records (including watched
+// hosts files) without touching the cache or other resolver settings.
+func (r *Resolver) SetLocalNames(l *LocalNames) { r.local.Store(l) }
 
 // SetFilter replaces the block rules of the filtered service (nil: none).
 func (r *Resolver) SetFilter(f *filter.Set) { r.filter.Store(f) }
@@ -194,6 +200,9 @@ type Result struct {
 	// BlockedByGroup: blocked by a rule of the client's group, not by the
 	// block lists.
 	BlockedByGroup bool
+	// BlockedByCNAME: blocked because a CNAME target matched a filter rule
+	// (CNAME cloaking).
+	BlockedByCNAME bool
 	// Rebinding: an answer refused because it pointed into a private
 	// network (DNS rebinding protection)
 	Rebinding bool
@@ -255,8 +264,8 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	if s.CheckZone != "" && isProbe(q.Name, s.CheckZone) {
 		return f.done(Result{Resp: m.NegativeSOA(req, q, s.CheckZone, 0, m.RcodeNXDomain), Q: q, Source: stats.SourceLocal, Status: "probe"}, nil), true
 	}
-	if s.Local != nil {
-		if resp := s.Local.answer(req, q); resp != nil {
+	if loc := r.local.Load(); loc != nil {
+		if resp := loc.answer(req, q); resp != nil {
 			return f.done(Result{Resp: resp, Q: q, Source: stats.SourceLocal, Status: "local"}, nil), true
 		}
 	}
@@ -274,7 +283,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 			m.EDE(m.EDENotAuth, "recursion not requested")), true
 	}
 	if blocked, byGroup := f.nameBlocked(q.Name); blocked {
-		return f.blocked(byGroup), true
+		return f.blocked(byGroup, false), true
 	}
 
 	key := q.CacheKey()
@@ -305,7 +314,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		}
 		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
-			return f.blocked(byGroup), true
+			return f.blocked(byGroup, true), true
 		}
 		if f.rebound(ev) {
 			return f.rebinding(), true
@@ -323,7 +332,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		r.refreshAsync(ekey, q, e, now, view, f.cn)
 		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
-			return f.blocked(byGroup), true
+			return f.blocked(byGroup, true), true
 		}
 		if f.rebound(ev) {
 			return f.rebinding(), true
@@ -353,7 +362,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		fresh = top // (the recursion always answers for the view asked)
 	}
 	if blocked, byGroup := f.cnameBlocked(fresh); blocked {
-		return f.blocked(byGroup), true
+		return f.blocked(byGroup, true), true
 	}
 	if f.rebound(fresh) {
 		return f.rebinding(), true
@@ -428,8 +437,8 @@ func (f finisher) nameBlocked(name string) (blocked, byGroup bool) {
 // blocked answers a name the filtered service blocks: NXDOMAIN with an SOA
 // so clients remember it briefly, and an Extended DNS Error so people and
 // programs can tell it was blocked.
-func (f finisher) blocked(byGroup bool) Result {
-	res := Result{Resp: m.NegativeSOA(f.req, f.q, f.q.Name, BlockedTTL, m.RcodeNXDomain), Q: f.q, Source: stats.SourceBlocked, Status: "blocked"}
+func (f finisher) blocked(byGroup, byCNAME bool) Result {
+	res := Result{Resp: m.NegativeSOA(f.req, f.q, f.q.Name, BlockedTTL, m.RcodeNXDomain), Q: f.q, Source: stats.SourceBlocked, Status: "blocked", BlockedByCNAME: byCNAME}
 	why := "blocked by this server's filter"
 	if byGroup {
 		res.BlockedByGroup = true

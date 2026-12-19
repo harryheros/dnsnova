@@ -154,10 +154,17 @@ deny = []
 
 [local]
 # Names answered locally: "name address". "*.name" covers every name below
-# it. Listed names answer only the given A and AAAA; 0.0.0.0 blocks one.
+# it. Listed names answer A, AAAA and automatic reverse PTR lookups; 0.0.0.0
+# blocks one.
 records = [
   # "nas.home 192.168.1.5",
   # "*.lab.home 192.168.1.9",
+]
+# Standard hosts files ("address name [alias...]", such as DHCP lease files
+# written by a router). Reloaded automatically on change; forward A/AAAA and
+# reverse PTR records are served locally. Set only in this file.
+hosts_files = [
+  # "/run/dhcp/hosts",
 ]
 # Domains with servers of their own: "domain server [server...]". Names
 # under the domain are asked from these servers only, never from upstreams
@@ -248,6 +255,10 @@ retention = "7d"
 # public one, a domain once 5 networks asked for it within an hour.
 # false: no domain is counted, and the lists are cleared.
 domain_lists = true
+# Per-client query and blocking totals (private mode only, in memory only;
+# never written to disk). Exposed at GET /api/v1/clients. Cleared immediately
+# when turned off.
+per_client = false
 
 [limits]
 # Per address, not per person: mobile carriers put many people behind one
@@ -286,6 +297,10 @@ listen = "127.0.0.1:9153"
 # a local reverse proxy sending X-Forwarded-Proto: https, and, in private
 # mode, the networks in access.allow. Empty: off.
 listen = "127.0.0.1:7000"
+# Local Unix domain socket for headless management (mode 0660; OS permissions
+# control access; serves read/control /api/v1/* endpoints without web UI or
+# sign-in). Works even when listen = "". Set only in this file.
+unix_socket = ""
 
 [status]
 # A public page at https://your-domain/: addresses, setup steps per device

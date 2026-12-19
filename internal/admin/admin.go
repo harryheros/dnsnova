@@ -16,7 +16,6 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
-	"github.com/harryheros/dnsnova/internal/alert"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -32,6 +31,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/harryheros/dnsnova/internal/alert"
 	"github.com/harryheros/dnsnova/internal/config"
 	"github.com/harryheros/dnsnova/internal/dnstap"
 	"github.com/harryheros/dnsnova/internal/events"
@@ -64,6 +64,9 @@ type Backend interface {
 	// Tops lists popular domains, domains that do not exist and networks
 	// that hit the limits over span.
 	Tops(span time.Duration) Tops
+	// ClientStats returns in-memory per-client query and privacy-blocking
+	// summaries (private mode with stats.per_client enabled).
+	ClientStats(limit int) (clients []insight.ClientSummary, on bool)
 	// QueryLog is the in-memory query log.
 	QueryLog() *insight.QueryLog
 	// Archive keeps queries on disk (log.query_days).
@@ -358,6 +361,7 @@ func (a *Admin) routes() {
 
 	m.Handle("GET /api/v1/status", auth(a.status))
 	m.Handle("GET /api/v1/stats", auth(a.stats))
+	m.Handle("GET /api/v1/clients", auth(a.getClients))
 	m.Handle("GET /api/v1/upstreams", auth(a.upstreams))
 	m.Handle("GET /api/v1/events", auth(a.events))
 	m.Handle("POST /api/v1/cache/clear", auth(a.clearCache))

@@ -38,6 +38,11 @@ func TestLocalNames(t *testing.T) {
 		{"nas.home", 1, 1, true}, {"NAS.home", 28, 1, true}, {"nas.home", 16, 0, true}, // TXT: no data
 		{"x.dev.home", 1, 1, true}, {"a.b.dev.home", 1, 1, true}, {"dev.home", 1, 0, false},
 		{"api.dev.home", 1, 1, true}, {"blocked.example", 1, 1, true}, {"other.home", 1, 0, false},
+		// Automatic reverse PTR for exact IPv4 & IPv6 entries; 0.0.0.0 and wildcards have no PTR.
+		{"5.1.168.192.in-addr.arpa", m.TypePTR, 1, true},
+		{"5.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.d.f.ip6.arpa", m.TypePTR, 1, true},
+		{"9.1.168.192.in-addr.arpa", m.TypePTR, 0, false},
+		{"0.0.0.0.in-addr.arpa", m.TypePTR, 0, false},
 	} {
 		p, ok := ask(c.name, c.qt)
 		if ok != c.ok || p.AN != c.an || (ok && p.Rcode != 0) {

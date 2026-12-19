@@ -110,6 +110,10 @@ type Config struct {
 	}
 	Admin struct {
 		Listen string // web interface and API; "" = off
+		// UnixSocket serves a local JSON control and insight API over a
+		// Unix domain socket (mode 0660, OS-permission-gated, no web UI or
+		// password required). File only; "" = off.
+		UnixSocket string
 	}
 	// Cluster: several nodes sharing one configuration (see docs/cluster.md).
 	// Without a role the server stands alone and nothing here runs.
@@ -125,6 +129,9 @@ type Config struct {
 	}
 	Local struct {
 		Records []string // "name address", answered by DNSNova itself
+		// HostsFiles lists absolute paths to /etc/hosts-style files (such as
+		// DHCP lease hosts files) reloaded automatically on change. File only.
+		HostsFiles []string
 		// Forward lists "domain server [server...]": names under the domain
 		// are asked from these servers, never from upstreams or recursion
 		// (an office's Active Directory, a router's own names).
@@ -179,6 +186,10 @@ type Config struct {
 		// Not Found (domain and count, no addresses, in memory). false:
 		// nothing is counted, and what was is forgotten.
 		DomainLists bool
+		// PerClient keeps bounded in-memory per-client query and blocked
+		// counts in private mode only (never written to disk, ignored in
+		// public mode). Off by default.
+		PerClient bool
 	}
 	Log struct {
 		Queries bool // no longer used: the query log runs from the admin interface, in memory
@@ -449,6 +460,11 @@ func (c *Config) validate(lines map[string]int) (Errors, []string) {
 			bad("admin.listen", err.Error())
 		}
 	}
+	if p := c.Admin.UnixSocket; p != "" {
+		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n\x00") || strings.Contains(p, "..") {
+			bad("admin.unix_socket", fmt.Sprintf("%q: must be a clean absolute path", p))
+		}
+	}
 	if c.Metrics.Listen != "" {
 		if err := checkListen(c.Metrics.Listen); err != nil {
 			bad("metrics.listen", err.Error())
@@ -541,8 +557,16 @@ func (c *Config) validate(lines map[string]int) (Errors, []string) {
 	if _, ok := RetentionHours[c.Stats.Retention]; !ok {
 		bad("stats.retention", `must be "24h", "7d" or "30d"`)
 	}
+	if c.Stats.PerClient && c.Server.Mode != ModePrivate {
+		warns = append(warns, "stats.per_client has no effect in public mode; per-client statistics are kept only in private mode")
+	}
 	if _, err := ParseLocalRecords(c.Local.Records); err != nil {
 		bad("local.records", err.Error())
+	}
+	for _, p := range c.Local.HostsFiles {
+		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n\x00") || strings.Contains(p, "..") {
+			bad("local.hosts_files", fmt.Sprintf("%q: must be a clean absolute path", p))
+		}
 	}
 	if _, err := ParseForwardZones(c.Local.Forward); err != nil {
 		bad("local.forward", err.Error())
@@ -1094,6 +1118,7 @@ var fields = map[string]field{
 	"access.allow":               prefixes(func(c *Config) *[]netip.Prefix { return &c.Access.Allow }),
 	"access.deny":                prefixes(func(c *Config) *[]netip.Prefix { return &c.Access.Deny }),
 	"local.records":              strList(func(c *Config) *[]string { return &c.Local.Records }),
+	"local.hosts_files":          strList(func(c *Config) *[]string { return &c.Local.HostsFiles }),
 	"local.forward":              strList(func(c *Config) *[]string { return &c.Local.Forward }),
 	"local.rebinding_protection": boolean(func(c *Config) *bool { return &c.Local.RebindingProtection }),
 	"local.allow_private":        strList(func(c *Config) *[]string { return &c.Local.AllowPrivate }),
@@ -1121,6 +1146,7 @@ var fields = map[string]field{
 	"locality.measure_path":      str(func(c *Config) *string { return &c.Locality.MeasurePath }),
 	"stats.retention":            str(func(c *Config) *string { return &c.Stats.Retention }),
 	"stats.domain_lists":         boolean(func(c *Config) *bool { return &c.Stats.DomainLists }),
+	"stats.per_client":           boolean(func(c *Config) *bool { return &c.Stats.PerClient }),
 
 	"limits.client_qps":           number(func(c *Config) *float64 { return &c.Limits.ClientQPS }),
 	"limits.client_burst":         number(func(c *Config) *float64 { return &c.Limits.ClientBurst }),
@@ -1139,8 +1165,9 @@ var fields = map[string]field{
 	"limits.rrl_slip":             integer(func(c *Config) *int { return &c.Limits.RRLSlip }),
 	"limits.block_any":            boolean(func(c *Config) *bool { return &c.Limits.BlockANY }),
 
-	"metrics.listen": str(func(c *Config) *string { return &c.Metrics.Listen }),
-	"admin.listen":   str(func(c *Config) *string { return &c.Admin.Listen }),
+	"metrics.listen":    str(func(c *Config) *string { return &c.Metrics.Listen }),
+	"admin.listen":      str(func(c *Config) *string { return &c.Admin.Listen }),
+	"admin.unix_socket": str(func(c *Config) *string { return &c.Admin.UnixSocket }),
 
 	"cluster.role":     str(func(c *Config) *string { return &c.Cluster.Role }),
 	"cluster.name":     str(func(c *Config) *string { return &c.Cluster.Name }),
@@ -1645,6 +1672,20 @@ var FileOnlyTables = NodeLocalTables
 // table cannot: turning private locality on or off only chooses whether the
 // exits set in the file are used.
 var FileOnlyExceptions = []string{"locality.enabled"}
+
+// FileOnlyKeys are individual settings outside FileOnlyTables that can only
+// be changed in the configuration file on the server (host filesystem paths).
+var FileOnlyKeys = []string{"local.hosts_files", "admin.unix_socket"}
+
+// IsFileOnly reports whether key ("table.field") cannot be modified through
+// the remote admin API.
+func IsFileOnly(key string) bool {
+	if slices.Contains(FileOnlyKeys, key) {
+		return true
+	}
+	table, _ := SplitKey(key)
+	return slices.Contains(FileOnlyTables, table) && !slices.Contains(FileOnlyExceptions, key)
+}
 
 func (c *Config) validateCluster(lines map[string]int, errs Errors, warns []string) (Errors, []string) {
 	bad := func(key, msg string) { errs = append(errs, &Error{Line: lines[key], Key: key, Msg: msg}) }

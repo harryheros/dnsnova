@@ -57,11 +57,12 @@ func (f *fake) Report(time.Duration) stats.Report { return stats.Report{} }
 func (f *fake) Tops(time.Duration) Tops {
 	return Tops{Domains: []insight.Entry{{Name: "example.com", Count: 9}}}
 }
-func (f *fake) QueryLog() *insight.QueryLog   { return f.qlog }
-func (f *fake) Archive() *insight.Archive     { return f.archive }
-func (f *fake) Dnstap() dnstap.State          { return dnstap.State{} }
-func (f *fake) Anycast() string               { return "" }
-func (f *fake) AnycastChecks() *AnycastChecks { return f.anycastChecks }
+func (f *fake) ClientStats(int) ([]insight.ClientSummary, bool) { return nil, false }
+func (f *fake) QueryLog() *insight.QueryLog                     { return f.qlog }
+func (f *fake) Archive() *insight.Archive                       { return f.archive }
+func (f *fake) Dnstap() dnstap.State                            { return dnstap.State{} }
+func (f *fake) Anycast() string                                 { return "" }
+func (f *fake) AnycastChecks() *AnycastChecks                   { return f.anycastChecks }
 func (f *fake) NOD() (insight.NODState, []insight.NewDomain, bool) {
 	if f.nod == nil {
 		return insight.NODState{}, nil, false
@@ -1041,6 +1042,8 @@ func TestFileOnlySettings(t *testing.T) {
 		{"anycast.enabled": true},
 		{"cluster.role": "follower"},
 		{"cluster.primary": "203.0.113.9:7001"},
+		{"local.hosts_files": []string{"/etc/hosts"}},
+		{"admin.unix_socket": "/run/dnsnova/control.sock"},
 	} {
 		r := e.do(e.c, "PATCH", "/api/v1/config", map[string]any{"hash": hash(), "set": set})
 		if r.code != http.StatusForbidden || !strings.Contains(r.raw, "configuration file on the server") {

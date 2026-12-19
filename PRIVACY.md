@@ -65,6 +65,7 @@ is your responsibility.
 | Configuration and its previous versions | `/etc/dnsnova/` | Until you delete them (10 versions are kept) |
 | Statistics history for the admin charts (totals and response times, no addresses or names) | Memory | The configured statistics retention (`stats.retention`: 24 hours, 7 days, or 30 days); lost on restart |
 | Most queried domains and domains that do not exist (domain and count only; see below), unless `stats.domain_lists` is off | Memory | The configured statistics retention; lost on restart, and when `stats.domain_lists` is turned off |
+| Per-client query and blocking totals, only in private mode with `stats.per_client = true` (client address, totals, and top blocked domains) | Memory | Until the process stops, statistics are cleared, or `stats.per_client` is turned off |
 | Names whose answers failed DNSSEC validation (name, type, reason, count, first and last time; no client data) | Memory | The 200 most recent; lost on restart or when cleared on the DNSSEC page |
 | Networks that hit the rate limits (IPv4 /24, IPv6 /48, and a count) | Memory | 24 hours; lost on restart |
 | Status page check names (random token and protocol, no address) | Memory | 5 minutes |
@@ -118,6 +119,12 @@ To keep no domain lists at all, set `stats.domain_lists = false` (Settings
 cleared at once, so the lists start empty when turned back on: nothing
 from the time they were off can be seen, by anyone. The public status page
 shows whether domains are counted, and which.
+
+In private mode only, `stats.per_client = true` (off by default) keeps
+bounded per-client query and blocking totals in memory for
+`GET /api/v1/clients`. It is never written to disk, is always disabled in
+public mode, and is cleared at once when turned off or when statistics are
+cleared.
 
 ## Status page check
 

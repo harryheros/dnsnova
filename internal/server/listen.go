@@ -288,6 +288,10 @@ func (s *Server) logQuery(st *state, ip netip.Addr, proto string, req []byte, re
 	if rc == m.RcodeNXDomain && res.Source != stats.SourceBlocked {
 		s.NXDomains.Add(d, ip)
 	}
+	if s.Clients.On() {
+		qname := strings.ToLower(strings.TrimSuffix(name, "."))
+		s.Clients.Record(ip, res.Group, qname, res.Source == stats.SourceBlocked, res.BlockedByCNAME, res.BlockedByGroup, start)
+	}
 	newDomain := s.observeNOD(d, name, ip, res)
 	if s.Tap.On() {
 		s.Tap.Add(dnstap.Event{Proto: proto, Client: netip.AddrPortFrom(ip, 0), Query: req, Response: res.Resp, Start: start, End: time.Now()})

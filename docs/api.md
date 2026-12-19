@@ -41,6 +41,13 @@ code filled in.
   IPv6 clients are counted per /64.
 - **Errors** are `{"error": "…"}` with a suitable status. Validation errors
   also list `problems`: `[{"line": 12, "key": "server.mode", "message": "…"}]`.
+- **Local Unix domain socket.** Setting `[admin] unix_socket` (file-only, mode
+  `0660`) serves read and control endpoints (`GET /status`, `/stats`,
+  `/clients`, `/upstreams`, `/events`, `/querylog`, `/nod`, `/dnssec`, and
+  `POST /cache/clear`, `/stats/clear`, `/tools/lookup`, `/tools/trace`,
+  `/filter/why`, `/filter/update`) over HTTP on a local Unix socket without
+  the web UI, accounts, or CSRF; access is controlled by filesystem
+  permissions. Works even when `admin.listen = ""` for headless integrations.
 
 A session from the command line:
 
@@ -81,6 +88,7 @@ early or late, and each code works only once.
 | --- | --- |
 | `GET /status` | Version, start time, mode, domains, every open listener by protocol, certificate state, cache size, privacy facts, configuration warnings, `filter` (`{"enabled", "rules", "lists": [{"source", "rules", "skipped", "updated", "checked", "error"}]}`) and `features`, what is on, for the overview: `{"recursion", "dnssec", "fallback", "upstreams", "filter", "groups", "rebinding", "cookies", "rrl", "name_cookies", "nod", "alerts", "status_page", "query_days", "dnstap", "prefetch", "persist", "serve_stale", "ecs", "ecs_clients", "locality", "locality_exits", "cluster", "anycast", "anycast_degraded", "local_forward", "local_records"}` (counts for `upstreams`, `groups`, `locality_exits`, `anycast_degraded` (protocols failing their anycast check), `local_forward` and `local_records`; `ecs` is the one network sent for all clients, or `""`; `ecs_clients` whether each client's own network is sent instead; `cluster` is the role, or `""`; `anycast` is this node's announcement, `"announced"` or `"withdrawn"`, or `""` when anycast is off), and `anycast_checks` (`null` when anycast is off or before the first check): `{"checked", "every", "protocols": [{"protocol", "ok", "since"}]}`, each protocol this node listens on (`udp`, `tcp`, `dot`, `doh`, `doq`) asked every `every` seconds; one failing does not withdraw the route (docs/cluster.md). |
 | `GET /stats?range=1h\|24h\|7d` | Totals for the range: queries by protocol (`udp`, `tcp`, `dot`, `doh`, `doh3`, `doq`), rejections by reason, answers by source, `cache_ratio`, response-time percentiles (`p50_ms`, `p95_ms`) for cache hits, upstream answers and all; `series`, one point per minute, five minutes or hour, for charts; `top_domains` and `top_nxdomains` (`[{"name", "count"}]`: on a public server, domains asked for by at least `list_min` (5) networks within an hour, with `list_by` `"networks"`; on a private server every domain, with `list_min` 0 and `list_by` `""`; empty, with `domain_lists` false, when `stats.domain_lists` is off; `top_nxdomains` leaves out names blocked by filtering); and `top_limited_networks`, the /24 and /48 networks that hit the rate limits most (at most the last 24 hours). Kept in memory only. |
+| `GET /clients?limit=200` | Per-client query and blocking totals in memory (private mode only, when `stats.per_client` is true): `{"on", "clients": [{"client", "queries", "blocked", "blocked_cname", "blocked_group", "last_seen", "top_blocked": [{"name", "count"}]}]}`, sorted by query count. Always off (`"on": false`, empty list) in public mode. Cleared immediately when `stats.per_client` is turned off or on `POST /stats/clear`. |
 | `GET /querylog?limit=500&q=` | The query log: `{"state": {"on", "until", "full_ip", "stopped", "count"}, "entries": [{"time", "client", "proto", "name", "type", "rcode", "source", "ms", "filtered", "group", "new_domain"}], "archive": {"on", "days", "full_ip", "full_ip_on_disk", "full_ip_until", "full_ip_check", "written", "dropped", "errors", "last_error", "bytes", "files"}, "files": [{"name", "day", "size", "gzip"}], "dnstap": {"on", "target", "connected", "sent", "dropped", "errors", "last_error", "full_ip"}}`, newest first. `source` is `blocked` for a name the block lists answered and `blocked (group)` for a rule of the client's group; `filtered` marks queries the block lists applied to; `group` is the client's group; `new_domain` marks the first lookup of a domain (`[nod]`). `q` keeps entries whose name or client contains it. |
 | `GET /querylog/archive?day=&name=&client=&group=&result=&limit=500` | Searches the query records on disk (`log.query_days`): `{"entries": [...], "partial": ""}`, newest first. `day` is one day (2006-01-02, UTC) or every day; `name` contained in the name; `client` a client IP address prefix; `result` `blocked` or `error` (anything but NOERROR); `limit` up to 1000. A search that takes over 10 seconds returns what it found, with `partial` saying why. |
 | `GET /querylog/files/{name}` | Downloads one day of the query records as stored (`2006-01-02.tsv`, or `.tsv.gz` once the day is over). Each download is logged. |
@@ -92,7 +100,7 @@ early or late, and each code works only once.
 | `POST /cache/clear` | `204` |
 | `POST /filter/why` | Body `{"name"}`: which filter lists block the name and which rules let it through: `{"enabled", "blocked", "blocked_by": [sources], "allowed_by": [sources]}`; your own rules are `filter.block` and `filter.allow`. |
 | `POST /filter/update` | Returns `200 OK` with the current filter status (as `filter` in `GET /status`) after attempting to refresh every list, whatever its age. A list that fails keeps its previous copy and reports its error. |
-| `POST /stats/clear` | `204`: forgets the statistics and domain lists (Prometheus counters keep counting). |
+| `POST /stats/clear` | `204`: forgets the statistics, domain lists, and per-client totals (Prometheus counters keep counting). |
 | `GET /guide` | The setup guide's data: the status page fields, `plain` with every address DNS listens on, and `profile`, where the Apple profile can be downloaded (null when the status page is off). |
 
 ## Query log

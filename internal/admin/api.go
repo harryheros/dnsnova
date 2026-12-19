@@ -10,7 +10,6 @@ import (
 	"math"
 	"net/http"
 	"net/netip"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -525,6 +524,20 @@ func (a *Admin) events(w http.ResponseWriter, r *http.Request, c *call) {
 		limit = n
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": nonNil(a.b.Events(limit))})
+}
+
+func (a *Admin) getClients(w http.ResponseWriter, r *http.Request, c *call) {
+	limit := 200
+	if s := r.URL.Query().Get("limit"); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 1 || n > 1024 {
+			writeError(w, http.StatusBadRequest, "limit must be 1 to 1024")
+			return
+		}
+		limit = n
+	}
+	list, on := a.b.ClientStats(limit)
+	writeJSON(w, http.StatusOK, map[string]any{"on": on, "clients": nonNil(list)})
 }
 
 func (a *Admin) clearCache(w http.ResponseWriter, r *http.Request, c *call) {
@@ -1094,7 +1107,7 @@ func fileOnlyChange(old, new []byte) string {
 	keys := map[string]bool{}
 	for _, d := range []*config.Document{od, nd} {
 		for _, e := range d.Entries {
-			if slices.Contains(config.FileOnlyTables, e.Table) && !slices.Contains(config.FileOnlyExceptions, e.Table+"."+e.Key) {
+			if config.IsFileOnly(e.Table + "." + e.Key) {
 				keys[e.Table+"\x00"+e.Key] = true
 			}
 		}

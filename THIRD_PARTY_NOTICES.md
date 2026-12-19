@@ -9,12 +9,12 @@ so DNSNova can also be licensed commercially (see COMMERCIAL.md).
 | Component | Version | License | Where |
 |---|---|---|---|
 | Go standard library | the Go release DNSNova is built with | BSD-3-Clause | compiled into the binary |
-| github.com/quic-go/quic-go | v0.65.0 | MIT | compiled into the binary |
+| github.com/quic-go/quic-go | v0.66.0 | MIT | compiled into the binary |
 | github.com/quic-go/qpack | v0.6.0 | MIT | compiled into the binary |
-| golang.org/x/crypto | v0.54.0 | BSD-3-Clause | compiled into the binary |
-| golang.org/x/net | v0.56.0 | BSD-3-Clause | compiled into the binary |
-| golang.org/x/sys | v0.47.0 | BSD-3-Clause | compiled into the binary |
-| golang.org/x/text | v0.40.0 | BSD-3-Clause | compiled into the binary |
+| golang.org/x/crypto | v0.62.0 | BSD-3-Clause | compiled into the binary |
+| golang.org/x/net | v0.65.0 | BSD-3-Clause | compiled into the binary |
+| golang.org/x/sys | v0.51.0 | BSD-3-Clause | compiled into the binary |
+| golang.org/x/text | v0.45.0 | BSD-3-Clause | compiled into the binary |
 | Lucide icons (shapes of the line icons) | | ISC | web interface (internal/admin/ui) |
 | Exo 2 (wordmark letter outlines) | | SIL Open Font License 1.1 | web interface logo |
 
@@ -53,7 +53,7 @@ THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## github.com/quic-go/quic-go v0.65.0
+## github.com/quic-go/quic-go v0.66.0
 
 LICENSE:
 
@@ -95,7 +95,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-## golang.org/x/crypto v0.54.0
+## golang.org/x/crypto v0.62.0
 
 LICENSE:
 
@@ -156,7 +156,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ```
 
-## golang.org/x/net v0.56.0
+## golang.org/x/net v0.65.0
 
 LICENSE:
 
@@ -217,7 +217,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ```
 
-## golang.org/x/sys v0.47.0
+## golang.org/x/sys v0.51.0
 
 LICENSE:
 
@@ -278,7 +278,7 @@ rights granted to you under this License for this implementation of Go
 shall terminate as of the date such litigation is filed.
 ```
 
-## golang.org/x/text v0.40.0
+## golang.org/x/text v0.45.0
 
 LICENSE:
 

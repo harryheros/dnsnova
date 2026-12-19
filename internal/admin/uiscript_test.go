@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -243,10 +242,7 @@ func TestUIEverySettingHasAPlace(t *testing.T) {
 			t.Errorf("the settings pages name %s, which is not a setting", k)
 		}
 	}
-	fileOnly := func(k string) bool {
-		table, _ := config.SplitKey(k)
-		return slices.Contains(config.FileOnlyTables, table) && !slices.Contains(config.FileOnlyExceptions, k)
-	}
+	fileOnly := config.IsFileOnly
 	for _, k := range config.Keys() {
 		if !ui[k] && !fileOnly(k) && k != "log.queries" {
 			t.Errorf("%s is on no settings page", k)
