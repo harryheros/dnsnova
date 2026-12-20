@@ -43,7 +43,7 @@ func shortBuffer(got, want int) string {
 	if got <= 0 || got >= want*9/10 {
 		return ""
 	}
-	return fmt.Sprintf("UDP receive buffer is %d KB, not the %d KB asked for: the system caps it (net.core.rmem_max), "+
+	return fmt.Sprintf("UDP receive buffer is %d KiB, not the %d KiB asked for: the system caps it (net.core.rmem_max), "+
 		"and bursts of queries can be dropped. Raise it: sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000 "+
 		"(and in /etc/sysctl.d to keep it; install.sh does this)", got>>10, want>>10)
 }

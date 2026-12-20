@@ -2483,7 +2483,7 @@ function qlTable(entries, withDate, pick) {
 }
 
 // Sizes on disk, in binary units as df and ls -h count them (1 GiB = 1024 MiB).
-const fmtBytes = (n) => n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GiB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MiB" : Math.max(1, Math.round(n / 1024)) + " KiB";
+const fmtBytes = (n) => n <= 0 ? "0 B" : n >= 1 << 30 ? (n / (1 << 30)).toFixed(1) + " GiB" : n >= 1 << 20 ? (n / (1 << 20)).toFixed(1) + " MiB" : Math.max(1, Math.round(n / 1024)) + " KiB";
 
 function queryLogPage(main) {
   const nav = state.nav;
@@ -2498,7 +2498,7 @@ function queryLogPage(main) {
         box.prepend(liveCaptureCard(r.state, () => { box.replaceChildren(); liveLogView(box, nav); }, () => state.reloadPage(nav)));
       } else { box.replaceChildren(); liveLogView(box, nav); }
       if (r.dnstap && r.dnstap.on) box.prepend(tapNotice(r.dnstap));
-    } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
+    } catch (e) { if (nav === state.nav && e.status !== 401) fill(box, errorBox(e)); }
   })();
 }
 
@@ -2737,7 +2737,7 @@ function clientsPage(main) {
           h("td", { class: "mono small" }, c.client),
           h("td", { class: "mono small" }, fmt.int(c.queries)),
           h("td", { class: "mono small" }, blocked(c)),
-          h("td", { class: "mono small qname" }, top(c) ? nameLine(top(c)) : "\u2014"),
+          h("td", { class: "mono small qname" }, top(c) ? h("div", { class: "qn-row" }, h("span", { class: "qn ltr", title: top(c) }, top(c))) : "\u2014"),
           h("td", { class: "small" }, c.group || "\u2014"),
           h("td", { class: "small" }, fmt.ago(c.last_seen)),
           h("td", { class: "qcard" },
@@ -2751,7 +2751,7 @@ function clientsPage(main) {
           h("a", { class: "btn", href: "#/settings/logs?focus=stats.per_client" }, "Settings")),
         h("p", { class: "small muted", style: { margin: 0 } }, "Kept in memory only: a restart, turning the setting off, or clearing the statistics empties it.")),
         h("section", { class: "card" }, table));
-    } catch (e) { if (e.status !== 401) fill(box, errorBox(e)); }
+    } catch (e) { if (nav === state.nav && e.status !== 401) fill(box, errorBox(e)); }
   };
   load();
   pageTimer(load, 10000);

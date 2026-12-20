@@ -2,6 +2,7 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -85,6 +86,10 @@ func LoadHostsFilesReport(paths []string) (recs []LocalRecord, problems []string
 			}
 			continue
 		}
+		if fi.IsDir() {
+			problems = append(problems, fmt.Sprintf("hosts file %s cannot be read: is a directory", p))
+			continue
+		}
 		f, err := os.Open(p)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("hosts file %s cannot be read: %v", p, err))
@@ -94,8 +99,10 @@ func LoadHostsFilesReport(paths []string) (recs []LocalRecord, problems []string
 		f.Close()
 		recs = append(recs, r...)
 		switch {
-		case perr != nil:
+		case errors.Is(perr, bufio.ErrTooLong):
 			problems = append(problems, fmt.Sprintf("hosts file %s has a line longer than 256 KiB; the rest of the file is ignored", p))
+		case perr != nil:
+			problems = append(problems, fmt.Sprintf("hosts file %s cannot be read: %v", p, perr))
 		case fi.Size() > maxHostsFileBytes:
 			problems = append(problems, fmt.Sprintf("hosts file %s is larger than 4 MiB; only its first 4 MiB are used", p))
 		}

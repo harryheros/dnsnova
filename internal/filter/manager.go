@@ -412,7 +412,7 @@ func readLimited(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if len(data) > maxListSize {
-		return nil, fmt.Errorf("larger than %d MB", maxListSize>>20)
+		return nil, fmt.Errorf("larger than %d MiB", maxListSize>>20)
 	}
 	return data, nil
 }

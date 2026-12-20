@@ -108,9 +108,7 @@ func (c *ClientStats) Record(ip netip.Addr, group, domain string, blocked, byCNA
 		r = &clientRec{domains: map[string]uint64{}}
 		c.m[ip] = r
 	}
-	if group != "" {
-		r.group = group
-	}
+	r.group = group
 	r.queries++
 	r.lastSeen = now
 	if blocked {

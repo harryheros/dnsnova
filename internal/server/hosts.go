@@ -9,8 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/harryheros/dnsnova/internal/admin"
 	"github.com/harryheros/dnsnova/internal/config"
+	"github.com/harryheros/dnsnova/internal/resolver"
 )
 
 // hostsInfo is what the hosts files gave at their last reading: how many
@@ -55,7 +58,8 @@ func hostsFingerprint(paths []string) string {
 	var b strings.Builder
 	for _, p := range paths {
 		if fi, err := os.Stat(p); err == nil {
-			fmt.Fprintf(&b, "%s:%d:%d;", p, fi.ModTime().UnixNano(), fi.Size())
+			readable := !fi.IsDir() && unix.Access(p, unix.R_OK) == nil
+			fmt.Fprintf(&b, "%s:%d:%d:%v:%t;", p, fi.ModTime().UnixNano(), fi.Size(), fi.Mode(), readable)
 		} else {
 			fmt.Fprintf(&b, "%s:missing;", p)
 		}
@@ -81,8 +85,16 @@ func (s *Server) watchHostsFiles(initial string) {
 			}
 			fp := hostsFingerprint(st.cfg.Local.HostsFiles)
 			if fp != last {
-				last = fp
-				s.res.SetLocalNames(s.localNames(st.cfg))
+				recs, _ := config.ParseLocalRecords(st.cfg.Local.Records)
+				hosts, problems := config.LoadHostsFilesReport(st.cfg.Local.HostsFiles)
+				ln := resolver.NewLocalNames(append(recs, hosts...))
+				s.mu.Lock()
+				if s.state.Load() == st {
+					last = fp
+					s.hosts.set(hosts, problems, s.Log)
+					s.res.SetLocalNames(ln)
+				}
+				s.mu.Unlock()
 			}
 		}
 	}

@@ -4,6 +4,34 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.3.2 (2026-12-19)
+
+Fixes for 2.3.1.
+
+### Fixed
+
+- A hosts file that appears, changes, disappears or becomes unreadable while
+  DNSNova runs now updates the overview's *Local zones* problems as well as
+  the names. A directory or a read error is reported as such, not as a line
+  longer than 256 KiB.
+- `dnsnova -t` says so when `admin.unix_socket` names a file that is not a
+  socket, or a path below a file.
+- Diagnostic traces run one at a time across the web interface and the
+  control socket.
+- *Status › Clients*: a client's group follows its latest query, and a cut
+  *Blocked most* list keeps its first, most-blocked domain in view.
+- A page left while it was loading no longer shows its error on the next one.
+- The UDP buffer warning and the block list size limit are in KiB and MiB.
+- Changing `local.hosts_files` or `admin.unix_socket` from the web interface
+  is refused with its own reason, not the one for `[cluster]`, `[anycast]`
+  and `[locality]`.
+
+### Documentation
+
+- `docs/api.md`: `GET /stats` takes `30d` and defaults to `24h`, `GET
+  /clients` documents `limit` and `group`, and the control socket's list
+  includes `POST` and `DELETE /querylog` and `DELETE /dnssec/failures`.
+
 ## 2.3.1 (2026-12-19)
 
 **A control socket that can no longer stop DNS, hosts files that say when

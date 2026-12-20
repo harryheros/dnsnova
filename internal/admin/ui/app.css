@@ -812,6 +812,7 @@ th.gap, td.gap { padding-left: 28px; }
 .qlog td.qname .qn-row { min-width: 12em; }
 .qn-row { display: flex; align-items: baseline; min-width: 0; }
 .qn { flex: 0 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.qn.ltr { direction: ltr; }
 .qn > span { unicode-bidi: isolate; }
 .qlog td .btn.link.small { margin-left: 10px; }
 .qlog td > .qc-who { display: inline-block; max-width: 15ch; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; } /* a long IPv6 address */

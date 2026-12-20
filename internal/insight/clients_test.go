@@ -45,4 +45,11 @@ func TestClientStatsLifecycle(t *testing.T) {
 	if got := cs.Snapshot(10); len(got) != 0 {
 		t.Fatalf("expected cleared snapshot after toggle off/on, got %+v", got)
 	}
+
+	// Removing a client from a group clears its group label on the next query.
+	cs.Record(ip1, "kids", "example.com", false, false, false, now)
+	cs.Record(ip1, "", "example.com", false, false, false, now.Add(time.Second))
+	if snap := cs.Snapshot(10); len(snap) != 1 || snap[0].Group != "" {
+		t.Errorf("expected cleared client group, got %+v", snap)
+	}
 }

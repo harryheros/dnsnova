@@ -42,7 +42,7 @@ func TestShortBuffer(t *testing.T) {
 		if (msg != "") != tc.warn {
 			t.Errorf("got %d: %q", tc.got, msg)
 		}
-		if tc.warn && (!strings.Contains(msg, "net.core.rmem_max") || !strings.Contains(msg, "208 KB") && tc.got == 212992) {
+		if tc.warn && (!strings.Contains(msg, "net.core.rmem_max") || !strings.Contains(msg, "208 KiB") && tc.got == 212992) {
 			t.Errorf("got %d: message lacks the cause or the size: %q", tc.got, msg)
 		}
 	}

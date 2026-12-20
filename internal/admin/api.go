@@ -632,6 +632,16 @@ func (a *Admin) trace(w http.ResponseWriter, r *http.Request, c *call) {
 		return
 	}
 	defer a.traceMu.Unlock()
+	if tl, ok := a.b.(interface {
+		TryLockTrace() bool
+		UnlockTrace()
+	}); ok {
+		if !tl.TryLockTrace() {
+			writeError(w, http.StatusTooManyRequests, "a trace is already running; try again in a moment")
+			return
+		}
+		defer tl.UnlockTrace()
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	if subnet.IsValid() {
@@ -876,7 +886,14 @@ func (a *Admin) patchConfig(w http.ResponseWriter, r *http.Request, c *call) {
 // write validates, saves and applies src.
 func (a *Admin) write(w http.ResponseWriter, c *call, snap *config.Snapshot, src []byte, what string) {
 	if key := fileOnlyChange(snap.Doc.Src, src); key != "" {
-		writeJSON(w, http.StatusForbidden, map[string]any{"error": key + " can only be changed in the configuration file on the server: [cluster] decides where this node takes its settings from, [anycast] runs commands, and [locality] decides where questions leave from"})
+		reason := "[cluster] decides where this node takes its settings from, [anycast] runs commands, and [locality] decides where questions leave from"
+		switch key {
+		case "local.hosts_files":
+			reason = "local.hosts_files names files on the server"
+		case "admin.unix_socket":
+			reason = "admin.unix_socket opens a local control socket on the server"
+		}
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": key + " can only be changed in the configuration file on the server: " + reason})
 		return
 	}
 	res, ok := a.check(w, snap, src)

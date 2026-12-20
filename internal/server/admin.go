@@ -159,6 +159,7 @@ func (s *Server) listenAdminUnix(sockPath string) (*unixAdminListener, error) {
 	fi, err := os.Lstat(sockPath)
 	if err != nil {
 		ln.Close()
+		_ = os.Remove(sockPath)
 		return nil, err
 	}
 	srv := &http.Server{

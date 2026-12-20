@@ -17,17 +17,26 @@ import (
 func RuntimeWarnings(c *Config) []string {
 	var out []string
 	if p := c.Admin.UnixSocket; p != "" {
-		dir := filepath.Dir(p)
-		// The nearest directory that exists is the one that must be
-		// writable: the server creates the rest.
-		for {
-			if _, err := os.Stat(dir); err == nil || dir == "/" {
-				break
+		if fi, err := os.Lstat(p); err == nil && fi.Mode()&os.ModeSocket == 0 {
+			out = append(out, fmt.Sprintf("admin.unix_socket: %s already exists and is not a socket, so the control socket cannot be created", p))
+		} else {
+			dir := filepath.Dir(p)
+			// The nearest path that exists must be a writable directory:
+			// the server creates any missing subdirectories beneath it.
+			var dfi os.FileInfo
+			for {
+				var serr error
+				dfi, serr = os.Stat(dir)
+				if serr == nil || dir == "/" {
+					break
+				}
+				dir = filepath.Dir(dir)
 			}
-			dir = filepath.Dir(dir)
-		}
-		if err := unix.Access(dir, unix.W_OK|unix.X_OK); err != nil {
-			out = append(out, fmt.Sprintf("admin.unix_socket: %s is not writable here, so the control socket cannot be created (with the installed service, use a path under /run/dnsnova)", dir))
+			if dfi != nil && !dfi.IsDir() {
+				out = append(out, fmt.Sprintf("admin.unix_socket: %s is not a directory, so the control socket cannot be created", dir))
+			} else if err := unix.Access(dir, unix.W_OK|unix.X_OK); err != nil {
+				out = append(out, fmt.Sprintf("admin.unix_socket: %s is not writable here, so the control socket cannot be created (with the installed service, use a path under /run/dnsnova)", dir))
+			}
 		}
 	}
 	_, problems := LoadHostsFilesReport(c.Local.HostsFiles)

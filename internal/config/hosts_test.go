@@ -29,4 +29,18 @@ func TestParseAndLoadHostsFiles(t *testing.T) {
 	if len(loaded) != 5 {
 		t.Fatalf("expected 5 loaded records, got %d", len(loaded))
 	}
+
+	// Directory path is reported as a directory error, not as a >256 KiB line.
+	_, probs := LoadHostsFilesReport([]string{dir})
+	if len(probs) != 1 || !strings.Contains(probs[0], "is a directory") {
+		t.Fatalf("unexpected directory problem: %v", probs)
+	}
+
+	// RuntimeWarnings flags a non-directory parent or non-socket target for admin.unix_socket.
+	cfg := Defaults()
+	cfg.Admin.UnixSocket = filepath.Join(p, "control.sock")
+	warns := RuntimeWarnings(cfg)
+	if len(warns) == 0 || !strings.Contains(warns[0], "not a directory") {
+		t.Fatalf("expected non-directory warning, got %v", warns)
+	}
 }

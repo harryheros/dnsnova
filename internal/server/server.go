@@ -105,6 +105,7 @@ type Server struct {
 	hash  string
 
 	applyMu sync.Mutex // serializes admin API writes
+	traceMu sync.Mutex // serializes diagnostic traces across HTTP admin and Unix control socket
 
 	cookieJar *cookie.Jar // DNS Cookies; nil until first turned on (set in Start, then under mu)
 
@@ -284,6 +285,11 @@ func (s *Server) ClearStats() {
 	s.Limited.Reset(now)
 	s.Clients.Reset()
 }
+
+// TryLockTrace and UnlockTrace serialize diagnostic traces across the web
+// admin API and the local Unix control socket.
+func (s *Server) TryLockTrace() bool { return s.traceMu.TryLock() }
+func (s *Server) UnlockTrace()       { s.traceMu.Unlock() }
 
 func (s *Server) localNames(c *config.Config) *resolver.LocalNames {
 	recs, _ := config.ParseLocalRecords(c.Local.Records) // validated when loaded
