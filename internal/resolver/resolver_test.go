@@ -85,6 +85,90 @@ func TestServeStaleThenRefresh(t *testing.T) {
 	}
 }
 
+// An answer that expired long ago is not given while a fresh one can be
+// had: the site may have moved since. When none can, or not in time, it is
+// given after all, and nobody waits again for a while.
+func TestOldStaleAnswerWaitsForAFreshOne(t *testing.T) {
+	r, auth, c := newTest(t)
+	auth.SetTTL(60)
+	r.Resolve(dnstest.Query(1, "s.test", 1, false, false), true)
+	c.add(20 * time.Hour)
+	auth.SetTTL(120)
+	if _, ok := r.ResolveCached(dnstest.Query(2, "s.test", 1, false, false), Opts{UDP: true}); ok {
+		t.Fatal("answered from the cache alone")
+	}
+	res := r.Resolve(dnstest.Query(3, "s.test", 1, false, false), true)
+	if p := dnstest.Parse(t, res.Resp); res.Status != "miss" || p.TTLs[0] != 120 {
+		t.Fatalf("want the fresh one: %s %v", res.Status, p.TTLs)
+	}
+	// nobody answers: the old one, now and for those that ask next
+	c.add(20 * time.Hour)
+	auth.ServFail.Store(true)
+	asked := auth.Count("s.test.")
+	for i := range 5 {
+		res := r.Resolve(dnstest.Query(4, "s.test", 1, true, false), true)
+		if code, _ := edeCode(res.Resp); res.Status != "stale" || code != m.EDEStaleAnswer {
+			t.Fatalf("ask %d: %s, EDE %d", i, res.Status, code)
+		}
+	}
+	time.Sleep(20 * time.Millisecond)
+	if n := auth.Count("s.test.") - asked; n != 1 {
+		t.Fatalf("asked %d times for 5 clients, want once", n)
+	}
+	// and a while later the server is back
+	auth.ServFail.Store(false)
+	c.add(staleRetry + time.Second)
+	if res := r.Resolve(dnstest.Query(5, "s.test", 1, false, false), true); res.Status != "miss" {
+		t.Fatalf("after the servers came back: %s", res.Status)
+	}
+}
+
+// A fresh answer that takes too long is not waited for.
+func TestOldStaleAnswerWhenLate(t *testing.T) {
+	r, _, c := newTest(t)
+	r.Resolve(dnstest.Query(1, "s.test", 1, false, false), true)
+	c.add(20 * time.Hour)
+	r.SetUpstreams(never{})
+	start := time.Now()
+	res := r.Resolve(dnstest.Query(2, "s.test", 1, false, false), true)
+	if d := time.Since(start); res.Status != "stale" || d < staleWait || d > staleWait+time.Second {
+		t.Fatalf("%s after %v", res.Status, d)
+	}
+	start = time.Now()
+	if res := r.Resolve(dnstest.Query(3, "s.test", 1, false, false), true); res.Status != "stale" || time.Since(start) > 200*time.Millisecond {
+		t.Fatalf("the next client waited too: %s after %v", res.Status, time.Since(start))
+	}
+}
+
+// never is an upstream that does not answer in time.
+type never struct{}
+
+func (never) Exchange(ctx context.Context, _ []byte) ([]byte, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// The client is told whose name servers did not answer, when it is known.
+func TestFailureSaysWhose(t *testing.T) {
+	r, _, _ := newTest(t)
+	r.SetUpstreams(unreached{})
+	res := r.Resolve(dnstest.Query(1, "b.test", 1, true, false), true)
+	if code, ok := edeCode(res.Resp); !ok || code != m.EDENoReachable || !bytes.Contains(res.Resp, []byte("no name server of b.test")) {
+		t.Fatalf("EDE %d %v", code, ok)
+	}
+}
+
+type unreached struct{}
+
+func (unreached) Exchange(context.Context, []byte) ([]byte, error) { return nil, unreachedError{} }
+
+type unreachedError struct{}
+
+func (unreachedError) Error() string { return "x" }
+func (unreachedError) ExtendedError() (uint16, string) {
+	return m.EDENoReachable, "no name server of b.test answered"
+}
+
 func TestPrefetch(t *testing.T) {
 	r, auth, c := newTest(t)
 	auth.SetTTL(100)

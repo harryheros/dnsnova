@@ -251,16 +251,23 @@ func analyze(resp []byte, q *m.Query) (*entry, error) {
 }
 
 // failureEntry is a SERVFAIL made by dnsnova when no upstream answered,
-// cached like an upstream's SERVFAIL and marked "Network Error" (RFC 8914).
-func failureEntry(q *m.Query) *entry {
+// cached like an upstream's SERVFAIL and marked with what went wrong (RFC
+// 8914): what err says of itself (recursion knows whose name servers did
+// not answer), or else "Network Error".
+func failureEntry(q *m.Query, err error) *entry {
 	up := m.BuildUpstreamQuery(q, nil)
 	pq := *q
 	pq.QEnd, pq.EDNS = m.HeaderLen+len(q.Name)+1+4, false
-	e, err := analyze(m.ErrorResponse(up, &pq, m.RcodeServFail), q)
-	if err != nil {
+	e, bad := analyze(m.ErrorResponse(up, &pq, m.RcodeServFail), q)
+	if bad != nil {
 		return nil
 	}
-	e.ede = m.EDE(m.EDENetworkError, "no upstream answered")
+	var x interface{ ExtendedError() (uint16, string) }
+	if errors.As(err, &x) {
+		e.ede = m.EDE(x.ExtendedError())
+	} else {
+		e.ede = m.EDE(m.EDENetworkError, "no upstream answered")
+	}
 	return e
 }
 

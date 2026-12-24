@@ -4,6 +4,77 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.4.0 (2026-12-24)
+
+**Names that are not in the cache resolve faster.** Measured against a small
+signed internet with 40 ms to every name server: the first signed name after
+a start takes 166 ms instead of 288, a signed name in a zone not asked
+before 83 ms instead of 123, and a second name in a zone whose servers are
+down fails at once instead of after 5 seconds. No more questions are sent
+than before, in most cases fewer. Answers from the cache are as fast as they
+were.
+
+### Added
+
+- **A signed zone's keys are asked for together with the answer they check**,
+  not after it: one round trip less for every signed name whose zone was not
+  asked lately. Nothing is trusted sooner: the answer is still given only
+  once the whole chain is validated.
+- **Name servers without glue are looked up at the same time**, two of them,
+  instead of one address after the other.
+- **What was found out about a zone is remembered.** Between which labels no
+  zone is delegated (each used to cost a question for every new name: the
+  second `x.a.b.c.example.com` now takes one instead of four), and which
+  zones' servers mishandle minimized names (RFC 9156) and need the full one.
+  Servers above a zone see no more of a name than before.
+- **A zone whose servers are all silent is not waited for by every name in
+  it** (RFC 9520). After a pause of 2 to 30 seconds one lookup tries them
+  again; the others fail at once, or go to the upstreams. Top-level domains
+  and the root are never held to be down: when they are silent, it is the
+  network here.
+- **Where the top-level domains are is always known**: asked for again in the
+  background before it is forgotten, and kept across restarts with the cache
+  (`data_dir/tlds.bin`: name servers of `com`, `org` and so on, nothing
+  below them).
+- Names below one that is proven not to exist are answered without asking,
+  also in zones with NSEC3 (RFC 8020).
+- Lookups made at the same time ask where a zone is once: a page's twenty
+  `img1.example.com`, `img2.example.com` no longer send twenty questions to
+  `com`.
+- When recursion finds no name server that answers, clients are told whose
+  (Extended DNS Error 22, *No Reachable Authority*) instead of a general
+  network error.
+- `dnsnova_recursion_silent_zones` in the metrics.
+
+### Changed
+
+- **Serve stale gives an answer that expired more than an hour ago only when
+  no fresh one can be had** (or not within 1.8 seconds), as RFC 8767
+  recommends. Before, an answer up to a day old was given at once: the first
+  visit to a site that had moved overnight went to its old address. Answers
+  that expired within the hour are given at once and refreshed, as before.
+- **Private locality is no longer misled by round robin.** Names that give a
+  few of many addresses in turn, to everyone alike, could be taken for ones
+  that answer by place, and were then asked from every exit each time. An
+  answer from elsewhere is now compared with all that was seen from here
+  lately, a differing one is checked by asking here twice, and zones marked
+  by mistake are let go as their answers give them away.
+- Hedged questions (another name server asked too when the first is slow) are
+  limited to one for every four questions in the long run: when everything is
+  slow it is this machine's own line, and asking twice makes it worse.
+- Garbage is collected sooner when memory runs short: the limit is three
+  quarters of the machine's memory, or of the service's or container's.
+  `GOMEMLIMIT` still wins.
+
+### Fixed
+
+- Two lookups that needed what the other was looking up (zones whose name
+  servers are in each other) waited until their time was up. They are now
+  told at once.
+- Within a measurement through an exit (`locality.measure_path`), the
+  addresses of name servers were also asked through the exit, and their
+  times counted as this server's.
+
 ## 2.3.2 (2026-12-19)
 
 Fixes for 2.3.1.

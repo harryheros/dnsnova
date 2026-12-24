@@ -59,6 +59,7 @@ const (
 	EDEBlocked      = 15
 	EDENotAuth      = 20
 	EDENotSupported = 21
+	EDENoReachable  = 22
 	EDENetworkError = 23
 
 	// PaddingBlock is the response block size for EDNS padding (RFC 8467).

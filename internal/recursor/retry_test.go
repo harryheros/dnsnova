@@ -1,6 +1,7 @@
 package recursor
 
 import (
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +53,8 @@ func TestDeadServerIsNotRetriedEndlessly(t *testing.T) {
 	n := world()
 	n.servers[bankA].silent = true
 	r := newTest(t, n, true)
+	var later atomic.Int64
+	r.now = func() time.Time { return time.Now().Add(time.Duration(later.Load())) }
 	start := time.Now()
 	if _, err := askCtx(r, "www.bank.com.", m.TypeA, false); err == nil {
 		t.Fatal("a silent server answered")
@@ -62,8 +65,17 @@ func TestDeadServerIsNotRetriedEndlessly(t *testing.T) {
 	if d := time.Since(start); d > 4*time.Second {
 		t.Fatalf("took %v", d)
 	}
-	// once it has failed three times in a row it is in backoff: no retry
+	// for a moment after that, nothing under the zone is waited for
 	n.servers[bankA].queries.Store(0)
+	start = time.Now()
+	if _, err := askCtx(r, "www1.bank.com.", m.TypeA, false); err == nil || time.Since(start) > 100*time.Millisecond {
+		t.Fatalf("another name in the zone: %v after %v", err, time.Since(start))
+	}
+	if q := n.servers[bankA].queries.Load(); q != 0 {
+		t.Fatalf("%d queries to servers that were silent a moment ago", q)
+	}
+	later.Store(int64(silentPause))
+	// once it has failed three times in a row it is in backoff: no retry
 	r.sets.clear()
 	r.negs.clear()
 	askCtx(r, "www2.bank.com.", m.TypeA, false)

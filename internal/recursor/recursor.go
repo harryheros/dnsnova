@@ -138,6 +138,15 @@ type Recursor struct {
 	port  uint16 // 53; tests use another
 	socks sockPool
 	nsecs nsecIndex
+	// what saves round trips (ahead.go): names known not to be zone cuts
+	// (and the zone they are in), zones whose servers need the full name,
+	// zones whose servers are all silent, and how many hedges may be sent
+	nocuts *ttlMap[string]
+	fulls  *ttlMap[struct{}]
+	silent silentZones
+	hedges hedgeBudget
+	// renewing: a top-level domain's name servers are being asked for again
+	renewing atomic.Bool
 
 	failures failureLog // names that failed validation, for the admin
 
@@ -213,6 +222,8 @@ func New(c Config, log *slog.Logger) *Recursor {
 		infra:   newInfra(),
 		lsets:   newTTLMap[*locEntry](20000),
 		vdelegs: newTTLMap[*delegation](20000),
+		nocuts:  newTTLMap[string](20000),
+		fulls:   newTTLMap[struct{}](5000),
 		Stats:   Stats{Lookups: stats.NewHistogram(), RTT: stats.NewHistogram()},
 		log:     log,
 		now:     time.Now,
@@ -286,6 +297,9 @@ func (r *Recursor) ClearCache() {
 	r.delegs.clear()
 	r.lsets.clear()
 	r.vdelegs.clear()
+	r.nocuts.clear()
+	r.fulls.clear()
+	r.silent.clear()
 	r.nsecs.mu.Lock()
 	r.nsecs.zones = nil
 	r.nsecs.mu.Unlock()
@@ -315,6 +329,9 @@ func (r *Recursor) Janitor(ctx context.Context) {
 			r.nsecs.sweep(now)
 			r.lsets.sweep(now, time.Minute)
 			r.vdelegs.sweep(now, time.Minute)
+			r.nocuts.sweep(now, 0)
+			r.fulls.sweep(now, 0)
+			r.silent.sweep(now)
 			if lc := r.loc.Load(); lc != nil {
 				lc.zones.sweep(now)
 			}
@@ -332,10 +349,10 @@ var (
 
 // task is the work done for one client query.
 type task struct {
-	budget    int // queries that may still be sent
+	budget    int // queries that may still be sent (see left)
 	sigBudget int // signature checks that may still be made
 	depth     int
-	stack     map[string]bool
+	stack     map[string]bool // what is being looked up (enter)
 	// a trace (Trace) records each step, reads nothing from the cache
 	// (fresh) and joins no other lookup in flight
 	trace *tracer
@@ -363,6 +380,12 @@ type task struct {
 	clientView int
 	gen        uint64
 	splice     *splice
+	// check: the lookup in progress is validated (resolve)
+	check bool
+	// pool: the budgets once lookups made at the same time share them
+	// (help); id: tells flights who waits for whom
+	pool *pool
+	id   uint64
 	// scope: how far the answer to a client's network holds, the widest
 	// scope any reply in its chain gave (RFC 7871 7.3.1)
 	scope int
@@ -382,7 +405,7 @@ const (
 )
 
 func newTask() *task {
-	return &task{budget: maxQueriesPerTask, sigBudget: maxValidations, stack: map[string]bool{}, view: -1}
+	return &task{budget: maxQueriesPerTask, sigBudget: maxValidations, view: -1}
 }
 
 // Exchange implements resolver.Exchanger: msg is a query (RD set, CD and DO

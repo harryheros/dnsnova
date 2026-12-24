@@ -2,7 +2,7 @@
 
 > A secure DNS resolver for home networks, offices, and multi-region public DNS services.
 
-[![Version](https://img.shields.io/badge/version-v2.3.2-blue.svg)](https://github.com/harryheros/dnsnova/releases)
+[![Version](https://img.shields.io/badge/version-v2.4.0-blue.svg)](https://github.com/harryheros/dnsnova/releases)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Platform](https://img.shields.io/badge/platform-Linux%20amd64%20%7C%20arm64%20%7C%20arm-lightgrey.svg)](#install)
 [![CI](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml/badge.svg)](https://github.com/harryheros/dnsnova/actions/workflows/ci.yml)
@@ -70,7 +70,7 @@ The setup wizard creates an administrator account and guides you through access,
 - **Alerts and monitoring**: Telegram, Discord, Slack or webhook notifications, a heartbeat for outside monitors, Prometheus metrics and a health check ([docs/alerts.md](./docs/alerts.md)).
 - **Diagnostics**: trace any lookup from the root, server by server; a DNSSEC page that lists validation failures and lets an administrator add exceptions (RFC 7646); an in-memory live capture that stops automatically; a wrong system clock, which breaks DNSSEC, is detected and its offset shown.
 - **Performance**: in the single-core benchmark, DNSNova handled about 200,000 cached responses per second over UDP, 94,000 over DoT, and 23,000 cache-miss queries per second with a local upstream; a 225,000-rule blocklist costs about 14%. Real-world throughput depends on workload and network conditions ([method](./docs/benchmark.md)).
-- **Persistent cache and resolver state**: the cache survives restarts (by default on public resolvers), together with what recursion learned about which name servers respond fastest, and recent failures are remembered so a broken domain cannot flood upstream resolvers. When the cache is full, frequently queried entries stay and one-off entries are evicted first.
+- **Persistent cache and resolver state**: the cache survives restarts (by default on public resolvers), together with what recursion learned about which name servers respond fastest and where the top-level domains are, and recent failures are remembered so a broken domain cannot flood upstream resolvers. When the cache is full, frequently queried entries stay and one-off entries are evicted first.
 - **Private by default**: no telemetry, and queries and client IP addresses are not written to disk ([PRIVACY.md](./PRIVACY.md)). Queries to encrypted upstream resolvers are padded, so their length does not reveal the name; non-recursive queries are refused, so nobody can probe what others queried from the cache. Where an organization must account for its DNS, it can turn on archived query records for a number of days (searchable and downloadable in the web interface, and stated on the status page) or dnstap export to a SIEM or log collector.
 - **Status page** (optional): DNS endpoints, device setup steps, data retention, and a check that shows visitors whether they use the resolver.
 

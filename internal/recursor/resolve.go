@@ -22,7 +22,9 @@ func (r *Recursor) resolve(ctx context.Context, t *task, qname string, qtype uin
 		return nil, errBudget
 	}
 	t.depth++
-	defer func() { t.depth-- }()
+	was := t.check
+	t.check = validate
+	defer func() { t.depth--; t.check = was }()
 
 	ans := &answer{rcode: m.RcodeNoError, sec: secSecure}
 	if !validate {
@@ -95,6 +97,16 @@ func (r *Recursor) step(ctx context.Context, t *task, ans *answer, name string, 
 	}
 	if validate { // RFC 8198: proven from NSEC records already validated
 		now := r.now()
+		// RFC 8020: nothing exists below a name proven not to. (NSEC records
+		// say so by themselves, below; this is for zones with NSEC3.) Only
+		// where it is proven: some servers of unsigned zones deny names that
+		// have others below them.
+		for a := parent(name); a != ""; a = parent(a) {
+			if ne, exp, ok := r.negs.get(tkey(a, 0)); ok && ne.sec == secSecure && ne.soa != nil && len(ne.proof) > 0 && now.Before(exp) {
+				r.Stats.Aggressive.Add(1)
+				return "", true, r.addNeg(ctx, t, ans, ne, exp, name, qtype, validate)
+			}
+		}
 		if ne, exp := r.nsecs.synth(name, qtype, now); ne != nil {
 			r.Stats.Aggressive.Add(1)
 			return "", true, r.addNeg(ctx, t, ans, ne, exp, name, qtype, validate)

@@ -396,6 +396,9 @@ func TestInjectionWithLostAnswerIsNotInterception(t *testing.T) {
 			t.Fatalf("type %d: taken for interception (rewritten %d, forged sent %d, TCP resets %d)", qt, r.Stats.Rewritten.Load(), lab.forged.Load(), lab.resets.Load())
 		}
 	}
+	if r.SilentZones() != 0 {
+		t.Fatal("servers whose answers were lost beside forged ones were taken for silent")
+	}
 	if lab.forged.Load() == 0 || lab.resets.Load() == 0 {
 		t.Fatalf("the injector never fired (forged %d, resets %d): the lab tests nothing", lab.forged.Load(), lab.resets.Load())
 	}

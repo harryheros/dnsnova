@@ -149,7 +149,7 @@ func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceR
 	ans, err := r.resolve(ctx, t, name, qtype, cfg.DNSSEC)
 	r.netMu.RUnlock()
 	out.MS = float64(time.Since(t.trace.start).Microseconds()) / 1000
-	out.Queries = 2*maxQueriesPerTask - t.budget
+	out.Queries = 2*maxQueriesPerTask - t.left()
 	out.Steps, out.Truncate, out.Views = t.trace.steps, t.trace.cut, t.trace.views
 	if err != nil {
 		out.Rcode, out.Error = "SERVFAIL", err.Error()

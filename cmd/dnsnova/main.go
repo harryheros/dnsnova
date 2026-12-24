@@ -83,6 +83,9 @@ func main() {
 		return
 	}
 
+	if n := limitMemory(); n > 0 {
+		log.Info("memory: garbage is collected sooner above this", "mib", n>>20)
+	}
 	srv, err := server.New(store, log)
 	if err != nil {
 		log.Error("startup failed", "err", err)

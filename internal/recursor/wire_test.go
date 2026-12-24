@@ -128,7 +128,7 @@ func FuzzParseMessage(f *testing.F) {
 			return
 		}
 		sets := groupRRsets(append(append(msg.answer, msg.authority...), msg.additional...))
-		budget := 4
+		budget := task{sigBudget: 4}
 		for _, s := range sets {
 			canonicalRdata(s.typ, s.data[0])
 			for _, raw := range s.sigs {

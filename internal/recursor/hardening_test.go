@@ -60,7 +60,7 @@ func TestRRSIGLabelsBelowSigner(t *testing.T) {
 	}{{3, true}, {2, true}, {1, false}, {0, false}} { // www.example.com: 3; *.example.com: 2; *.com: 1
 		set := &rrset{name: dotted("www.example.com."), typ: 1, class: 1, ttl: 300, data: [][]byte{{192, 0, 2, 1}}}
 		z.sign(set, c.labels, now)
-		budget := maxValidations
+		budget := task{sigBudget: maxValidations}
 		_, _, err := verifySet(set, zone, []*dnskey{z.key}, now, &budget)
 		if (err == nil) != c.ok {
 			t.Errorf("labels %d: err %v", c.labels, err)

@@ -29,6 +29,12 @@ const serversFile = "servers.bin"
 
 func serversPath(c *config.Config) string { return filepath.Join(c.Server.DataDir, serversFile) }
 
+// tldsFile keeps, beside it, where the top-level domains are (com, org):
+// the first lookups after a restart then need not ask the root.
+const tldsFile = "tlds.bin"
+
+func tldsPath(c *config.Config) string { return filepath.Join(c.Server.DataDir, tldsFile) }
+
 // loadServers teaches recursion what it knew about name servers before
 // the restart, when the cache is kept. Like the cache, a damaged file is
 // only logged.
@@ -52,6 +58,29 @@ func (s *Server) loadServers(c *config.Config) {
 	}
 	if n > 0 {
 		s.Log.Info("name servers remembered", "servers", n)
+	}
+}
+
+// loadTLDs does the same for the top-level domains.
+func (s *Server) loadTLDs(c *config.Config) {
+	if !c.PersistCache() || s.Rec == nil {
+		return
+	}
+	f, err := os.Open(tldsPath(c))
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	n := 0
+	if err == nil {
+		defer f.Close()
+		n, err = s.Rec.LoadTLDs(f)
+	}
+	if err != nil {
+		s.Log.Warn("could not load the saved top-level domains; DNSNova will ask the root for them again", "file", tldsPath(c), "err", err)
+		return
+	}
+	if n > 0 {
+		s.Log.Info("top-level domains remembered", "domains", n)
 	}
 }
 
@@ -104,6 +133,9 @@ func (s *Server) saveCache() error {
 	} else {
 		os.Remove(zonesPath(st.cfg))
 	}
+	if err := writeFileAtomic(tldsPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveTLDs(w); return err }); err != nil {
+		return err
+	}
 	return writeFileAtomic(serversPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveServers(w); return err })
 }
 
@@ -142,6 +174,7 @@ func (s *Server) dropCacheFile(c *config.Config) {
 		s.Log.Info("saved cache removed", "file", cachePath(c))
 	}
 	os.Remove(serversPath(c))
+	os.Remove(tldsPath(c))
 	os.Remove(zonesPath(c))
 }
 

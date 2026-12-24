@@ -6,6 +6,7 @@ import (
 	"hash/maphash"
 	"math/rand/v2"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 )
@@ -92,6 +93,18 @@ func (t *ttlMap[V]) len() int {
 	return n
 }
 
+// each calls fn for every entry. (fn must not use the map.)
+func (t *ttlMap[V]) each(fn func(k string, v V, expire time.Time)) {
+	for i := range t.shards {
+		s := &t.shards[i]
+		s.mu.Lock()
+		for k, it := range s.m {
+			fn(k, it.v, it.expire)
+		}
+		s.mu.Unlock()
+	}
+}
+
 // sweep removes entries that expired more than grace ago.
 func (t *ttlMap[V]) sweep(now time.Time, grace time.Duration) {
 	for i := range t.shards {
@@ -172,6 +185,7 @@ type delegation struct {
 	// signed: the referral to it came with DS records, so its own answers
 	// carry signatures (used to tell forged UDP answers, which have none)
 	signed bool
+	kept   time.Duration // how long it was to be kept when stored
 }
 
 type nsHost struct {
@@ -509,26 +523,45 @@ func (in *infra) size() int {
 
 // flights shares one lookup between concurrent callers. Waiters give up
 // when their context ends, so lookups that wait on each other cannot hang.
+// Nor do they wait that long: one whose waiting would close a circle, in
+// which nobody could ever go on, is told at once (errLoop). Two zones whose
+// name servers are in each other are asked about by two lookups, each of
+// which then needs what the other is looking up.
 type flights struct {
 	mu sync.Mutex
 	m  map[string]*flight
+	// who waits for what, by task (task.who): for another's lookup, or for
+	// any one of its own helpers (lookupHosts, askEarly)
+	waits   map[uint64]*flight
+	helpers map[uint64][]uint64
 }
 
 var errFlightPanic = errors.New("lookup failed unexpectedly")
 
 type flight struct {
-	done chan struct{}
-	v    any
-	err  error
+	done   chan struct{}
+	leader uint64 // the task making the lookup
+	v      any
+	err    error
 }
 
-func (f *flights) do(ctx context.Context, key string, fn func() (any, error)) (any, error) {
+func (f *flights) do(ctx context.Context, who uint64, key string, fn func() (any, error)) (any, error) {
 	f.mu.Lock()
 	if f.m == nil {
-		f.m = map[string]*flight{}
+		f.m, f.waits, f.helpers = map[string]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
 	}
 	if c, ok := f.m[key]; ok {
+		if f.stuck(c.leader, map[uint64]bool{who: true}) {
+			f.mu.Unlock()
+			return nil, errLoop
+		}
+		f.waits[who] = c
 		f.mu.Unlock()
+		defer func() {
+			f.mu.Lock()
+			delete(f.waits, who)
+			f.mu.Unlock()
+		}()
 		select {
 		case <-c.done:
 			return c.v, c.err
@@ -536,7 +569,7 @@ func (f *flights) do(ctx context.Context, key string, fn func() (any, error)) (a
 			return nil, ctx.Err()
 		}
 	}
-	c := &flight{done: make(chan struct{}), err: errFlightPanic} // replaced by fn's result unless it panics
+	c := &flight{done: make(chan struct{}), leader: who, err: errFlightPanic} // replaced by fn's result unless it panics
 	f.m[key] = c
 	f.mu.Unlock()
 	defer func() {
@@ -547,4 +580,40 @@ func (f *flights) do(ctx context.Context, key string, fn func() (any, error)) (a
 	}()
 	c.v, c.err = fn()
 	return c.v, c.err
+}
+
+// stuck reports whether task n can only go on once one of those in circle
+// does: it waits for one of them, or for others that do, or every one of
+// its helpers does. (f.mu is held.)
+func (f *flights) stuck(n uint64, circle map[uint64]bool) bool {
+	if circle[n] {
+		return true
+	}
+	circle[n] = true
+	if c := f.waits[n]; c != nil {
+		return f.stuck(c.leader, circle)
+	}
+	hs := f.helpers[n]
+	for _, h := range hs {
+		if !f.stuck(h, circle) {
+			return false
+		}
+	}
+	return len(hs) > 0
+}
+
+// waitHelpers notes which of its helpers who waits for (none: it goes on),
+// and reports whether one of them can still get anywhere.
+func (f *flights) waitHelpers(who uint64, hs []uint64) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.helpers == nil {
+		f.m, f.waits, f.helpers = map[string]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
+	}
+	if len(hs) == 0 {
+		delete(f.helpers, who)
+		return false
+	}
+	f.helpers[who] = hs
+	return slices.ContainsFunc(hs, func(h uint64) bool { return !f.stuck(h, map[uint64]bool{who: true}) })
 }

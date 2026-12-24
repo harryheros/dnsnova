@@ -375,8 +375,9 @@ func verifyCrypto(k *dnskey, s *sig, data []byte) bool {
 
 // verifySet checks set against keys of zone. It returns the TTL the set may
 // be kept (bounded by the signature) or an error saying why it failed.
-// budget limits the number of signature checks (KeyTrap protection).
-func verifySet(set *rrset, zone string, keys []*dnskey, now time.Time, budget *int) (uint32, uint8, error) {
+// budget is the lookup it is for, which limits the number of signature
+// checks (KeyTrap protection).
+func verifySet(set *rrset, zone string, keys []*dnskey, now time.Time, budget *task) (uint32, uint8, error) {
 	if len(set.sigs) == 0 {
 		return 0, 0, errNoSig
 	}
@@ -406,10 +407,9 @@ func verifySet(set *rrset, zone string, keys []*dnskey, now time.Time, budget *i
 			if k.tag != s.tag || k.alg != s.alg || k.flags&keyFlagZone == 0 || k.flags&keyFlagRevoke != 0 {
 				continue
 			}
-			if *budget <= 0 {
+			if !budget.checkSig() {
 				return 0, 0, errSigBad
 			}
-			*budget--
 			tried = true
 			if verify(set, s, k) {
 				ttl := min(set.ttl, s.origTTL)

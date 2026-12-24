@@ -25,6 +25,18 @@ import (
 // expiration while a fresh one is fetched (RFC 8767).
 const StaleTTL = 30
 
+// An answer that expired no more than staleAtOnce ago is given at once,
+// while a fresh one is fetched: it is most likely still right, and asked
+// for regularly. An older one may well be wrong (a site that moved
+// overnight), so the fresh one is waited for, as RFC 8767 section 5
+// recommends, for staleWait at most: then, or when it cannot be had, the
+// old one is given after all.
+const (
+	staleAtOnce = time.Hour
+	staleWait   = 1800 * time.Millisecond
+	staleRetry  = 30 * time.Second // after none was to be had, nobody waits again for this long
+)
+
 // Exchanger is the upstream group.
 type Exchanger interface {
 	Exchange(ctx context.Context, msg []byte) ([]byte, error)
@@ -328,25 +340,34 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		return f.done(res, ev.ede), true
 	}
 	stale := ev != nil && !e.failure && s.ServeStale > 0 && now.Before(e.expire.Add(s.ServeStale))
-	if stale {
-		r.refreshAsync(ekey, q, e, now, view, f.cn)
+	giveStale := func(took *stats.Histogram) Result {
 		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
-			return f.blocked(byGroup, true), true
+			return f.blocked(byGroup, true)
 		}
 		if f.rebound(ev) {
-			return f.rebinding(), true
+			return f.rebinding()
 		}
 		res := Result{Resp: r.build(ev, req, q, now, true, s), Q: q, Source: stats.SourceStale, Status: "stale"}
 		f.report(e, cc)
-		r.stats.LatencyCache.Observe(r.now().Sub(start))
-		return f.done(res, append(slices.Clip(ev.ede), m.EDE(m.EDEStaleAnswer, "")...)), true
+		took.Observe(r.now().Sub(start))
+		return f.done(res, append(slices.Clip(ev.ede), m.EDE(m.EDEStaleAnswer, "")...))
+	}
+	if stale && (now.Sub(e.expire) <= staleAtOnce || now.UnixNano() < e.nextRefresh.Load()) {
+		r.refreshAsync(ekey, q, e, now, view, f.cn)
+		return giveStale(r.stats.LatencyCache), true
 	}
 
 	if !mayFetch {
 		return Result{}, false
 	}
-	fresh, err := r.sf.do(flightKey(key, s, view, f.cn), func() (*entry, error) { return r.fetch(q, view, f.cn) })
+	var fresh *entry
+	if !stale {
+		fresh, err = r.sf.do(flightKey(key, s, view, f.cn), func() (*entry, error) { return r.fetch(q, view, f.cn) })
+	} else if fresh, err = r.fetchWithin(staleWait, flightKey(key, s, view, f.cn), q, view, f.cn); err != nil || fresh.failure {
+		e.nextRefresh.Store(now.Add(staleRetry).UnixNano())
+		return giveStale(r.stats.LatencyUpstream), true
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, errUpstreamBusy):
@@ -375,6 +396,30 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	f.report(top, cc)
 	r.stats.LatencyUpstream.Observe(r.now().Sub(start))
 	return f.done(res, fresh.ede), true
+}
+
+var errLate = errors.New("no fresh answer in time")
+
+// fetchWithin is fetch (or joins the one under key), waited for no longer
+// than d. One that takes longer goes on, and what it finds is cached.
+func (r *Resolver) fetchWithin(d time.Duration, key string, q *m.Query, view int, cn *clientNet) (*entry, error) {
+	type result struct {
+		e   *entry
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		e, err := r.sf.do(key, func() (*entry, error) { return r.fetch(q, view, cn) })
+		ch <- result{e, err}
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case x := <-ch:
+		return x.e, x.err
+	case <-t.C:
+		return nil, errLate
+	}
 }
 
 // report counts the query for the siting report (private locality): the
@@ -589,7 +634,7 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 	}
 	if err != nil {
 		// Nobody answered usefully: remember the failure briefly (RFC 9520).
-		if e = failureEntry(q); e == nil {
+		if e = failureEntry(q, err); e == nil {
 			return nil, err
 		}
 	}

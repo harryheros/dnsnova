@@ -167,6 +167,7 @@ func (s *Server) writeRecursionMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# HELP dnsnova_recursion_hedges_total Another of a zone's name servers asked too because the first took clearly longer than it usually does, by whether its answer was the one used.\n# TYPE dnsnova_recursion_hedges_total counter\n")
 	fmt.Fprintf(w, "dnsnova_recursion_hedges_total{result=\"won\"} %d\n", r.Stats.HedgesWon.Load())
 	fmt.Fprintf(w, "dnsnova_recursion_hedges_total{result=\"lost\"} %d\n", r.Stats.Hedges.Load()-r.Stats.HedgesWon.Load())
+	fmt.Fprintf(w, "# HELP dnsnova_recursion_silent_zones Zones none of whose name servers answered lately; names in them fail at once until one lookup finds them answering again.\n# TYPE dnsnova_recursion_silent_zones gauge\ndnsnova_recursion_silent_zones %d\n", r.SilentZones())
 	fmt.Fprintf(w, "# HELP dnsnova_clock_off_seconds How far this machine's clock is behind (positive) or ahead (negative) of the time DNSSEC signatures show, at least; 0 when it looks right.\n# TYPE dnsnova_clock_off_seconds gauge\ndnsnova_clock_off_seconds %d\n", int64(r.ClockOff()/time.Second))
 	fmt.Fprintf(w, "# HELP dnsnova_recursion_rewritten_total Answers no name server sends, over UDP and TCP: the network answers in their place.\n# TYPE dnsnova_recursion_rewritten_total counter\ndnsnova_recursion_rewritten_total %d\n", r.Stats.Rewritten.Load())
 	intercepted := 0

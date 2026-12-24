@@ -38,7 +38,11 @@ clients ──► DNSNova ──────────────────
    from here is asked again through an exit. A zone whose addresses share
    no /24 (IPv6: /48) with the server's three times in a row is marked:
    its answers depend on where they are asked from. Below a marked zone,
-   everything does too.
+   everything does too. A zone that gives a few of many addresses in turn,
+   to everyone alike (round robin), is not one: an answer from an exit is
+   compared with all that was seen from here lately, and one that differs
+   makes the server ask from here again. If that differs too, the zone has
+   to differ eight times in a row instead of three.
 2. **Querying through every exit at once.** When a lookup reaches a marked zone,
    the rest of its chain is resolved from here and through every exit at
    once, whoever needs it. Each place keeps its own answers and its own
@@ -320,7 +324,7 @@ with a client subnet do only for name servers that honor one.
 - **Questions:** each name in a zone that varies is asked from every place,
   (exits + 1) times, hint exits included; the root, top-level domains and
   every other name as before. Learning adds at most 20 probes a second, one per zone every 20
-  seconds.
+  seconds (two questions when the answers differ).
 - **Memory:** an answer per place for the names that vary, which have
   short lifetimes (often 20 seconds); a table of the zones seen, at most
   20,000.

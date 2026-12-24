@@ -2884,7 +2884,7 @@ const SETTINGS = {
         { key: "cache.size", label: "Maximum cache entries", type: "number", help: "Maximum number of responses held in the cache." },
         { key: "cache.prefetch", label: "Prefetch", type: "bool", help: "Refresh popular entries shortly before they expire, so they are always answered from the cache." },
         { key: "cache.persist", label: "Persistent cache", type: "select", options: [["auto", "Automatic"], ["on", "On"], ["off", "Off"]], help: "Save the cache every 10 minutes and at shutdown, and load it at startup, so responses stay fast after a restart. The file lists names queried, never by whom; with few users, as at home, that approximates their browsing history. Deleted when turned off. Automatic: on in public mode, off in private mode." },
-        { key: "cache.serve_stale", label: "Serve stale", type: "text", help: "When upstream resolvers or authoritative name servers fail, keep answering from expired entries for this long, such as 1d (RFC 8767). 0s: off." },
+        { key: "cache.serve_stale", label: "Serve stale", type: "text", help: "Keep expired entries for this long, such as 1d, and answer from them when name servers fail (RFC 8767). Within an hour of expiring they are given at once, while a fresh answer is fetched. 0s: off." },
         { key: "cache.min_ttl", adv: true, label: "Minimum TTL", type: "text", help: "Entries are kept at least this long." },
         { key: "cache.max_ttl", adv: true, label: "Maximum TTL", type: "text", help: "Entries are kept at most this long." },
         { key: "cache.max_negative_ttl", adv: true, label: "Maximum negative TTL", type: "text", help: "Longest time a nonexistent name (NXDOMAIN or NODATA) is cached." },

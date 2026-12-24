@@ -100,7 +100,7 @@ func (f *fixture) proofs(zone string) []*rrset {
 
 func TestSignaturesFromAnotherImplementation(t *testing.T) {
 	f := loadFixture(t)
-	budget := 1000
+	budget := task{sigBudget: 1000}
 	for _, zone := range []string{".", "com.", "example.com.", "example.net.", "ed.com.", "manyiter.com.", "signed.example.com."} {
 		keys := f.keys(t, zone)
 		n := 0
@@ -112,7 +112,7 @@ func TestSignaturesFromAnotherImplementation(t *testing.T) {
 				t.Errorf("%s: %q type %d: %v", zone, s.name, s.typ, err)
 			}
 			n++
-			budget = 1000
+			budget = task{sigBudget: 1000}
 		}
 		if n < 4 {
 			t.Errorf("%s: only %d signed sets", zone, n)
@@ -151,7 +151,7 @@ func TestSignaturesFromAnotherImplementation(t *testing.T) {
 
 func TestBadSignatures(t *testing.T) {
 	f := loadFixture(t)
-	budget := 100
+	budget := task{sigBudget: 100}
 	_, _, err := verifySet(f.set(t, "badsig.com.", "www.badsig.com.", 1), dotted("badsig.com."), f.keys(t, "badsig.com."), f.now, &budget)
 	if !errors.Is(err, errSigBad) {
 		t.Fatalf("changed data: %v", err)
@@ -171,14 +171,14 @@ func TestBadSignatures(t *testing.T) {
 		t.Fatalf("wrong keys: %v", err)
 	}
 	// the signature budget stops work (KeyTrap)
-	budget = 0
+	budget = task{sigBudget: 0}
 	if _, _, err := verifySet(f.set(t, "example.com.", "www.example.com.", 1), dotted("example.com."), f.keys(t, "example.com."), f.now, &budget); err == nil {
 		t.Fatal("verified without budget")
 	}
 	// one changed byte in the data
 	s := *f.set(t, "ed.com.", "www.ed.com.", 1)
 	s.data = [][]byte{{192, 0, 2, 8}}
-	budget = 100
+	budget = task{sigBudget: 100}
 	if _, _, err := verifySet(&s, dotted("ed.com."), f.keys(t, "ed.com."), f.now, &budget); !errors.Is(err, errSigBad) {
 		t.Fatalf("Ed25519 with changed data: %v", err)
 	}
@@ -189,7 +189,7 @@ func TestWildcardSignature(t *testing.T) {
 	w := f.set(t, "example.com.", "*.wild.example.com.", 1)
 	// the same records and signatures, as an answer for another name
 	s := &rrset{name: dotted("x.y.wild.example.com."), typ: 1, class: 1, ttl: w.ttl, data: w.data, sigs: w.sigs}
-	budget := 10
+	budget := task{sigBudget: 10}
 	_, labels, err := verifySet(s, dotted("example.com."), f.keys(t, "example.com."), f.now, &budget)
 	if err != nil || labels != 3 {
 		t.Fatalf("wildcard expansion: %v labels %d", err, labels)

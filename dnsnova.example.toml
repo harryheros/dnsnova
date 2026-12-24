@@ -134,7 +134,9 @@ size = 100000           # entries, 1 to 2 KB each; 0: no answer cache
 min_ttl = 0             # raise short TTLs to at least this
 max_ttl = "24h"
 max_negative_ttl = "1h" # NXDOMAIN and "no records"
-serve_stale = "24h"     # serve expired entries while refreshing them
+serve_stale = "24h"     # keep expired entries this long: given at once and
+                        # refreshed within an hour of expiring; after that
+                        # only when no fresh answer can be had
 prefetch = true         # refresh popular entries before they expire
 persist = "auto"        # keep the cache across restarts (data_dir/cache.bin,
                         # saved every 10 minutes and on shutdown). "auto": on in
@@ -143,8 +145,9 @@ persist = "auto"        # keep the cache across restarts (data_dir/cache.bin,
                         # that is close to their browsing. Deleted when off.
                         # With recursion, how fast each name server answered
                         # is kept beside it (data_dir/servers.bin: addresses
-                        # and times only), so the first lookups after a
-                        # restart go to the fast servers at once
+                        # and times only), and where the top-level domains
+                        # are (tlds.bin), so the first lookups after a
+                        # restart go to the right servers at once
 
 [access]
 # Private mode only.

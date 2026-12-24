@@ -55,6 +55,8 @@ type LocalityConfig struct {
 
 const (
 	zoneDiffer   = 3                // differing answers in a row that mark a zone
+	zoneRotates  = 8                // the same for one that hands out its addresses in turn
+	zoneSeen     = 24               // networks remembered of an undecided zone's answers here
 	zoneAgree    = 3                // agreeing ones that clear it
 	maxZones     = 20000            // zones followed
 	probeEvery   = 20 * time.Second // per zone
@@ -377,6 +379,26 @@ type zoneState struct {
 	run    int       // >0: differed this many times in a row; <0: agreed
 	until  time.Time // decided until then (zero: undecided)
 	last   time.Time // last probe
+	// Many names give a few of many addresses in turn, to everyone alike
+	// (round robin): two answers then differ wherever they are asked from.
+	// So an answer from elsewhere is compared with all that was seen from
+	// here lately, and a zone that was seen to do this (rotates) has to
+	// differ more often: with every answer more of its addresses are known.
+	seen    []netip.Prefix // networks of answers here, the latest last
+	rotates bool
+}
+
+// saw notes the networks of an answer given here.
+func (st *zoneState) saw(nets map[netip.Prefix]bool) {
+	for p := range nets {
+		if slices.Contains(st.seen, p) {
+			continue
+		}
+		if len(st.seen) >= zoneSeen {
+			st.seen = slices.Delete(st.seen, 0, 1)
+		}
+		st.seen = append(st.seen, p)
+	}
 }
 
 // take keeps what another table learned.
@@ -389,6 +411,7 @@ func (z *zoneTable) take(o *zoneTable) {
 	n := int32(0)
 	for k, v := range o.m {
 		c := *v
+		c.seen = slices.Clone(v.seen)
 		z.m[k] = &c
 		if c.varies {
 			n++
@@ -441,8 +464,10 @@ func (z *zoneTable) probeDue(zone string, now time.Time) bool {
 	return true
 }
 
-// result notes whether a zone's answers differed from here and there.
-func (z *zoneTable) result(zone string, differ bool, now time.Time, relearn time.Duration) {
+// result notes answers to one question given here (here, and again when it
+// was asked twice) and elsewhere (there: one or more places), and marks the
+// zone once they have differed often enough.
+func (z *zoneTable) result(zone string, here, again map[netip.Prefix]bool, there []map[netip.Prefix]bool, now time.Time, relearn time.Duration) {
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	if z.m == nil {
@@ -456,9 +481,22 @@ func (z *zoneTable) result(zone string, differ bool, now time.Time, relearn time
 		st = &zoneState{}
 		z.m[zone] = st
 	}
+	st.saw(here)
+	st.saw(again)
+	if len(again) > 0 && !overlap(here, again) {
+		st.rotates = true
+	}
+	differ := false
+	for _, t := range there {
+		differ = differ || !slices.ContainsFunc(st.seen, func(p netip.Prefix) bool { return t[p] })
+	}
 	if differ {
 		st.run = max(st.run, 0) + 1
-		if st.run >= zoneDiffer && !st.varies {
+		need := zoneDiffer
+		if st.rotates {
+			need = zoneRotates
+		}
+		if st.run >= need && !st.varies {
 			st.varies = true
 			z.nmarked.Add(1)
 		}
@@ -474,6 +512,7 @@ func (z *zoneTable) result(zone string, differ bool, now time.Time, relearn time
 			z.nmarked.Add(-1)
 		}
 		st.until = now.Add(relearn)
+		st.seen = nil // decided: nothing to compare for a while
 	}
 }
 
@@ -604,7 +643,16 @@ func (r *Recursor) maybeProbe(lc *locState, d *delegation, name string, qtype ui
 		if len(there) == 0 || ref != referral {
 			return // nothing to compare
 		}
-		lc.zones.result(d.zone, !overlap(here, there), r.now(), time.Duration(lc.relearn.Load()))
+		var again map[netip.Prefix]bool
+		if !overlap(here, there) {
+			// differs: does it here, too, when asked twice?
+			if am, err := r.queryVia(ctx, t, d, name, qtype, minimized, nil); err == nil {
+				if again, ref = prefixes(am); ref != referral {
+					again = nil
+				}
+			}
+		}
+		lc.zones.result(d.zone, here, again, []map[netip.Prefix]bool{there}, r.now(), time.Duration(lc.relearn.Load()))
 	}()
 }
 
@@ -913,17 +961,16 @@ func (r *Recursor) keepFork(lc *locState, key string, run *forkRun) {
 	if len(here) == 0 {
 		return
 	}
-	compared, differ := false, false
+	var there []map[netip.Prefix]bool
 	for v := 1; v < len(run.frags); v++ {
 		if f := run.frags[v]; f != nil {
-			if there := chainPrefixes(f); len(there) > 0 {
-				compared = true
-				differ = differ || !overlap(here, there)
+			if p := chainPrefixes(f); len(p) > 0 {
+				there = append(there, p)
 			}
 		}
 	}
-	if compared {
-		lc.zones.result(run.zone, differ, now, time.Duration(lc.relearn.Load()))
+	if len(there) > 0 {
+		lc.zones.result(run.zone, here, nil, there, now, time.Duration(lc.relearn.Load()))
 	}
 }
 

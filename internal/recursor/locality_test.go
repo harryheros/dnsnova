@@ -172,8 +172,16 @@ func newGeo(t *testing.T, g *geoWorld, cfg func(*LocalityConfig)) *Recursor {
 func mark(r *Recursor, zone string) {
 	lc := r.loc.Load()
 	for range zoneDiffer {
-		lc.zones.result(dotted(zone), true, r.now(), time.Hour)
+		lc.zones.result(dotted(zone), nets("198.51.100.0/24"), nil, []map[netip.Prefix]bool{nets("203.0.113.0/24")}, r.now(), time.Hour)
 	}
+}
+
+func nets(l ...string) map[netip.Prefix]bool {
+	out := map[netip.Prefix]bool{}
+	for _, s := range l {
+		out[netip.MustParsePrefix(s)] = true
+	}
+	return out
 }
 
 func askView(t *testing.T, r *Recursor, view int, name string, x *locality.Variants) []string {
@@ -649,7 +657,7 @@ func TestSaveLoadZones(t *testing.T) {
 	r := newGeo(t, g, nil)
 	mark(r, "cdn.net")
 	mark(r, "two.net")
-	r.loc.Load().zones.result(dotted("plain.example"), false, r.now(), time.Hour)
+	r.loc.Load().zones.result(dotted("plain.example"), nets("198.51.100.0/24"), nil, []map[netip.Prefix]bool{nets("198.51.100.0/24")}, r.now(), time.Hour)
 	var buf bytes.Buffer
 	if n, err := r.SaveZones(&buf); err != nil || n != 2 {
 		t.Fatalf("saved %d: %v", n, err)
@@ -694,7 +702,7 @@ func FuzzLoadZones(f *testing.F) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	r.send = g.send
 	for range zoneDiffer {
-		r.loc.Load().zones.result(dotted("cdn.net"), true, time.Now(), time.Hour)
+		r.loc.Load().zones.result(dotted("cdn.net"), nets("198.51.100.0/24"), nil, []map[netip.Prefix]bool{nets("203.0.113.0/24")}, time.Now(), time.Hour)
 	}
 	var buf bytes.Buffer
 	r.SaveZones(&buf)

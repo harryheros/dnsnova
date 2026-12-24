@@ -490,6 +490,7 @@ func (s *Server) Start() error {
 	s.applyCookies(snap.Config)
 	s.loadCache(snap.Config) // before any listener: the first queries already find it
 	s.loadServers(snap.Config)
+	s.loadTLDs(snap.Config)
 	s.applyLocality(snap.Config)
 	s.loadZones(snap.Config)
 	s.applyRetention(snap.Config)

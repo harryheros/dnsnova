@@ -32,6 +32,7 @@ type response struct {
 
 func (r *Recursor) storeDeleg(d *delegation, ttl uint32) {
 	ttl = min(max(ttl, 5), 86400)
+	d.kept = time.Duration(ttl) * time.Second
 	r.delegs.set(d.zone, d, r.now().Add(time.Duration(ttl)*time.Second))
 }
 
@@ -42,7 +43,7 @@ func (r *Recursor) rootDeleg(ctx context.Context, t *task) *delegation {
 	}
 	cfg := r.cfg.Load()
 	hints := &delegation{zone: "", ns: []nsHost{{addrs: cfg.RootHints}}}
-	v, _ := r.fl.do(ctx, "prime", func() (any, error) {
+	v, _ := r.fl.do(ctx, t.who(), "prime", func() (any, error) {
 		msg, err := r.query(ctx, t, hints, "", m.TypeNS, false)
 		if err == nil && msg.rcode == m.RcodeNoError {
 			if d, ttl := delegFrom(msg.answer, msg.additional, ""); d != nil &&
@@ -129,6 +130,9 @@ func (r *Recursor) closestDeleg(ctx context.Context, t *task, qname string, qtyp
 		// (content networks delegate to name servers near whoever asks).
 		// The zone above is asked instead, for the view's own.
 		if d, exp, ok := r.delegs.get(name); ok && now.Before(exp) && (view < 0 || !lc.zones.marked(parent(name))) {
+			if parent(name) == "" && exp.Sub(now) < min(renewBefore, d.kept/10) && !t.fresh {
+				r.renew(t, name)
+			}
 			return d
 		}
 		name = parent(name)
@@ -142,10 +146,9 @@ func (r *Recursor) closestDeleg(ctx context.Context, t *task, qname string, qtyp
 // known delegation, until one answers qname/qtype (or says it does not exist).
 func (r *Recursor) iterate(ctx context.Context, t *task, qname string, qtype uint16) (*response, error) {
 	key := "i" + tkey(qname, qtype)
-	if t.stack[key] {
+	if !t.enter(key) {
 		return nil, errLoop
 	}
-	t.stack[key] = true
 	defer delete(t.stack, key)
 	if t.fresh || !t.shared() { // a trace, or one network's answer, joins no other lookup
 		return r.iterateOnce(ctx, t, qname, qtype)
@@ -157,7 +160,7 @@ func (r *Recursor) iterate(ctx context.Context, t *task, qname string, qtype uin
 	case r.forkable(t): // a client's own chain, which may fork
 		fkey += "\x02"
 	}
-	v, err := r.fl.do(ctx, fkey, func() (any, error) { return r.iterateOnce(ctx, t, qname, qtype) })
+	v, err := r.fl.do(ctx, t.who(), fkey, func() (any, error) { return r.iterateOnce(ctx, t, qname, qtype) })
 	if err != nil {
 		return nil, err
 	}
@@ -170,6 +173,22 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 	known := d.zone
 	minimize := cfg.QNameMinimisation
 	steps := 0
+	// tripped: this zone's servers did not answer the shortened name, or
+	// denied it; if they then answer the full one, it is remembered
+	tripped, denied := false, false
+	enter := func() { // a zone reached: what is known below it already
+		if t.check && d.signed {
+			r.keysAhead(t, d.zone)
+		}
+		if minimize && !t.fresh {
+			if r.fullNames(d.zone) {
+				minimize = false
+			} else {
+				known = r.belowCuts(d.zone, known, qname)
+			}
+		}
+	}
+	enter()
 	for i := 0; i < maxReferrals; i++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -186,7 +205,7 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				return nil, &errFork{zone: zone}
 			}
 		}
-		msg, err := r.query(ctx, t, d, sendName, sendType, sendName != qname)
+		msg, err := r.queryOnce(ctx, t, d, sendName, sendType, sendName != qname)
 		if err == nil && t.depth == 1 && msg.scope > t.scope {
 			t.scope = msg.scope // the client's own chain: its answer holds no further
 		}
@@ -201,6 +220,7 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				// mishandle names that only exist as part of longer ones):
 				// ask for the full name instead
 				minimize = false
+				tripped = true
 				continue
 			}
 			return nil, err
@@ -220,7 +240,12 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				r.storeDeleg(child, ttl)
 			}
 			r.storeReferralDS(msg, child.zone, d.zone)
+			if tripped && !t.fresh {
+				r.noteFullNames(d.zone)
+			}
+			tripped, denied = false, false
 			d, known = child, child.zone
+			enter()
 			continue
 		}
 		if sendName != qname {
@@ -232,10 +257,19 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 				return &response{msg: msg, zone: d.zone}, nil
 			case msg.rcode == m.RcodeNoError && !hasAlias(msg, sendName):
 				known = sendName // no zone cut here; one label further
+				if !t.fresh {
+					r.noteNoCut(sendName, d.zone, msg)
+				}
 			default:
 				minimize = false
+				if msg.rcode == m.RcodeNXDomain {
+					tripped, denied = true, true
+				}
 			}
 			continue
+		}
+		if tripped && (!denied || msg.rcode != m.RcodeNXDomain) && !t.fresh {
+			r.noteFullNames(d.zone)
 		}
 		return &response{msg: msg, zone: d.zone}, nil
 	}
@@ -388,12 +422,21 @@ func (r *Recursor) query(ctx context.Context, t *task, d *delegation, name strin
 // queryVia is query through exit ex (nil: from here).
 func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name string, qtype uint16, minimized bool, ex *exitPath) (*message, error) {
 	cfg := r.cfg.Load()
+	if ex == nil && t.trace == nil {
+		if err := r.silent.wait(d.zone, r.now()); err != nil {
+			return nil, &unreachable{zone: d.zone, name: name, qtype: qtype, servers: len(d.ns), why: []string{err.Error()}}
+		}
+	}
 	// through an exit (private locality): its own sockets and what it knows
 	// of the servers, which differ from here (round trips, cookies)
 	in := r.infra
 	if ex != nil {
 		in = ex.infra
 		ctx = withExit(ctx, ex)
+	} else if exitOf(ctx) != nil {
+		// what is looked up on the way (name server addresses, DS, keys) is
+		// asked from here, also within a lookup through an exit
+		ctx = withExit(ctx, nil)
 	}
 	if t.depth > 1 && ctx.Value(subnetKey{}) != nil {
 		// a client's network goes only with its own chain: the lookups
@@ -407,6 +450,7 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 	more, retried := false, false
 	var retryWait time.Duration // for the server asked again
 	var why []string            // what each server did, for the error when none answers
+	heard := false              // a server replied, whatever it said
 	note := func(a netip.Addr, s string) {
 		if len(why) < 8 {
 			why = append(why, a.String()+" "+s)
@@ -507,7 +551,7 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 	}
 	// took notes a question sent: one fewer to send
 	took := func(a netip.Addr) {
-		t.budget--
+		t.spend()
 		tried++
 		asked = append(asked, a)
 	}
@@ -521,12 +565,15 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 		timer *time.Timer
 	}
 	hedgeable := func() bool {
-		return !retried && t.trace == nil && tried < 8 && t.budget > 0
+		return !retried && t.trace == nil && tried < 8 && t.left() > 0 && r.hedges.left()
 	}
 
 	// handle deals with one reply: the answer to use, or nil to go on.
 	handle := func(rp reply) (*message, error) {
 		a, msg, err, rtt := rp.a, rp.msg, rp.err, rp.rtt
+		if err == nil || errors.Is(err, errForgedAnswer) || !errors.Is(err, context.DeadlineExceeded) && !isTimeout(err) {
+			heard = true
+		}
 		if err == nil {
 			r.Stats.RTT.Observe(rtt)
 			if rp.retry {
@@ -608,6 +655,9 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 		if rp.hedge {
 			r.Stats.HedgesWon.Add(1)
 		}
+		if ex == nil {
+			r.silent.answered(d.zone)
+		}
 		return msg, nil
 	}
 
@@ -628,10 +678,11 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 			if !ok {
 				break
 			}
-			if t.budget <= 0 {
+			if t.left() <= 0 {
 				return nil, errBudget
 			}
 			took(a)
+			r.hedges.asked()
 			wait := time.Duration(0)
 			if retried {
 				wait = retryWait
@@ -677,6 +728,7 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 					}
 					took(b)
 					r.Stats.Hedges.Add(1)
+					r.hedges.spent()
 					fly(b, f)
 				}
 				if lost {
@@ -730,12 +782,16 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 			if b, ok := next(false); ok {
 				took(b)
 				r.Stats.Hedges.Add(1)
+				r.hedges.spent()
 				fly(b, hedged(b, nil))
 			}
 		case <-ctx.Done():
 			stop()
 			return nil, ctx.Err()
 		}
+	}
+	if ex == nil && tried > 0 && !heard && !minimized && r.Healthy() {
+		r.silent.failed(d.zone, r.now())
 	}
 	return nil, &unreachable{zone: d.zone, name: name, qtype: qtype, servers: len(d.ns), why: why}
 }
@@ -786,6 +842,11 @@ func (e *unreachable) Error() string {
 	return fmt.Sprintf("%s: no server of %s answered (%s)", q, zoneName(e.zone), strings.Join(e.why, "; "))
 }
 
+// ExtendedError is what the client is told (RFC 8914).
+func (e *unreachable) ExtendedError() (uint16, string) {
+	return m.EDENoReachable, "no name server of " + zoneName(e.zone) + " answered"
+}
+
 func (e *unreachable) Is(target error) bool { return target == ErrUnreachable }
 
 // serverAddrs returns the addresses that may be asked for d, looking up
@@ -823,35 +884,26 @@ func (r *Recursor) serverAddrs(ctx context.Context, t *task, d *delegation, cfg 
 	// glueless: look up a few name servers (NXNSAttack: not all of them).
 	// With more (the addresses known so far all failed), up to six.
 	rand.Shuffle(len(missing), func(i, j int) { missing[i], missing[j] = missing[j], missing[i] })
-	found, limit := false, 3
+	limit := 3
 	if more {
 		limit = 6
 	}
-	for i, host := range missing {
-		if i >= limit || (found && len(out) >= 2 && !more) {
-			break
+	missing = missing[:min(limit, len(missing))]
+	types := []uint16{m.TypeA}
+	if cfg.IPv6 && !r.v6Down() {
+		types = append(types, m.TypeAAAA)
+	}
+	enough := 2 // addresses, from two name servers at once
+	if more {
+		enough = maxAddrsPerZone
+	}
+	have := len(out)
+	for len(missing) > 0 && (len(out) == have || len(out) < enough) {
+		n := min(2, len(missing))
+		for _, a := range r.lookupHosts(ctx, t, missing[:n], types) {
+			add(a)
 		}
-		types := []uint16{m.TypeA}
-		if cfg.IPv6 && !r.v6Down() {
-			types = append(types, m.TypeAAAA)
-		}
-		for _, qt := range types {
-			ans, err := r.resolve(ctx, t, host, qt, false)
-			if err != nil || ans.rcode != m.RcodeNoError {
-				continue
-			}
-			for _, cs := range ans.chain {
-				if cs.set.typ != qt {
-					continue
-				}
-				for _, data := range cs.set.data {
-					if a, ok := netip.AddrFromSlice(data); ok {
-						add(a.Unmap())
-						found = true
-					}
-				}
-			}
-		}
+		missing = missing[n:]
 	}
 	return out
 }
@@ -1154,7 +1206,7 @@ func (r *Recursor) ask(ctx context.Context, in *infra, ex *exitPath, a netip.Add
 				// name and resets its TCP connections; the genuine answer
 				// was lost this time. Another server is asked, and nothing
 				// is held against this one.
-				return nil, fmt.Errorf("forged answer (%s) and no answer over TCP: %w", why, err)
+				return nil, fmt.Errorf("%w (%s) and no answer over TCP: %w", errForgedAnswer, why, err)
 			}
 			if calledOff(ctx) {
 				// another server answered first: says nothing about this one
@@ -1281,6 +1333,10 @@ func scopeFor(sent, got []byte) int {
 // tcpChance is the least time TCP is given when a doubtful UDP answer is
 // already in hand.
 const tcpChance = time.Second
+
+// errForgedAnswer: an injector on the path answered, and the genuine answer
+// was lost: the server is not silent.
+var errForgedAnswer = errors.New("forged answer")
 
 // noTCPAnswer reports whether a TCP exchange failed the way it does with a
 // server that does not answer over TCP: refused (nothing listens), or no

@@ -94,7 +94,7 @@ func (r *Recursor) checkSet(ctx context.Context, t *task, cs *cachedSet) (*cache
 		v.sec, v.ede, v.why = secBogus, ke.ede, ke.why
 		return &v, nil
 	}
-	ttl, labels, err := verifySet(cs.set, signer, ke.keys, r.now(), &t.sigBudget)
+	ttl, labels, err := verifySet(cs.set, signer, ke.keys, r.now(), t)
 	if err != nil {
 		v.sec = secBogus
 		v.ede, v.why = sigEDE(err)
@@ -144,7 +144,7 @@ func (r *Recursor) checkProof(proof []*rrset, zone string, ke *keyEntry, t *task
 	least := uint32(math.MaxUint32)
 	now := r.now()
 	for _, p := range proof {
-		if ttl, _, err := verifySet(p, zone, ke.keys, now, &t.sigBudget); err == nil {
+		if ttl, _, err := verifySet(p, zone, ke.keys, now, t); err == nil {
 			out = append(out, p)
 			least = min(least, ttl)
 		}
@@ -244,7 +244,7 @@ func (r *Recursor) checkNeg(ctx context.Context, t *task, ne *negEntry, qname st
 	}
 	now := r.now()
 	if ne.soa != nil {
-		ttl, _, err := verifySet(ne.soa, signer, ke.keys, now, &t.sigBudget)
+		ttl, _, err := verifySet(ne.soa, signer, ke.keys, now, t)
 		if err != nil {
 			v.sec = secBogus
 			v.ede, v.why = sigEDE(err)
@@ -307,10 +307,9 @@ func (r *Recursor) zoneKeys(ctx context.Context, t *task, zone string) (*keyEntr
 		return ke, nil
 	}
 	key := "k" + zone
-	if t.stack[key] {
+	if !t.enter(key) {
 		return nil, errLoop
 	}
-	t.stack[key] = true
 	defer delete(t.stack, key)
 	var ke *keyEntry
 	if t.fresh { // a trace sees its own queries, not another lookup's
@@ -319,7 +318,12 @@ func (r *Recursor) zoneKeys(ctx context.Context, t *task, zone string) (*keyEntr
 			return nil, err
 		}
 	} else {
-		v, err := r.fl.do(ctx, key, func() (any, error) { return r.fetchKeys(ctx, t, zone) })
+		v, err := r.fl.do(ctx, t.who(), key, func() (any, error) {
+			if ke, exp, ok := r.keys.get(zone); ok && r.now().Before(exp) {
+				return ke, nil // found by another lookup a moment ago (keysAhead)
+			}
+			return r.fetchKeys(ctx, t, zone)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -349,6 +353,15 @@ func (r *Recursor) fetchKeys(ctx context.Context, t *task, zone string) (*keyEnt
 		ttl = min(max(ttl, 5), maxCacheTTL)
 		r.keys.set(zone, ke, now.Add(time.Duration(ttl)*time.Second))
 		return ke, nil
+	}
+	// The keys are asked for now, while the zone above and the DS record
+	// are checked, when the referral said the zone is signed: they are needed
+	// all the same, and nothing is taken from them before the DS is known.
+	var early func() (*response, error)
+	if zone != "" && !t.fresh {
+		if d, exp, ok := r.delegs.get(zone); ok && now.Before(exp) && d.signed {
+			early = r.askEarly(ctx, t, zone, typeDNSKEY)
+		}
 	}
 	// Below a zone that is not signed nothing is (RFC 4035 5): no DS
 	// question to ask. Besides saving queries, this keeps validation away
@@ -428,9 +441,15 @@ func (r *Recursor) fetchKeys(ctx context.Context, t *task, zone string) (*keyEnt
 		return keep(&keyEntry{sec: secInsecure, ede: edeUnsupportedDigest, why: "unsupported DS digest type for " + m.NameString(zone)}, dsTTL)
 	}
 
-	resp, err := r.iterate(ctx, t, zone, typeDNSKEY)
+	var resp *response
+	err := error(ErrUnreachable)
+	if early != nil {
+		resp, err = early()
+	}
 	if err != nil {
-		return nil, err
+		if resp, err = r.iterate(ctx, t, zone, typeDNSKEY); err != nil {
+			return nil, err
+		}
 	}
 	var keyset *rrset
 	for _, s := range groupRRsets(resp.msg.answer) {
@@ -445,7 +464,7 @@ func (r *Recursor) fetchKeys(ctx context.Context, t *task, zone string) (*keyEnt
 	if len(sep) == 0 {
 		return keep(&keyEntry{sec: secBogus, ede: edeDNSKEYMissing, why: "no DNSKEY matches the DS for " + m.NameString(zone)}, bogusTTL)
 	}
-	ttl, _, err := verifySet(keyset, zone, sep, now, &t.sigBudget)
+	ttl, _, err := verifySet(keyset, zone, sep, now, t)
 	if zone == "" {
 		r.noteClock(keyset, sep, now, err)
 	}
