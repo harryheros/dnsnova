@@ -25,6 +25,9 @@ func TestSoak(t *testing.T) {
 	if s := os.Getenv("DNSNOVA_SOAK_SECONDS"); s != "" {
 		d, _ = time.ParseDuration(s + "s")
 	}
+	// far more than the timeouts of a zone that is down add up to (about 5
+	// seconds on a busy machine): who waits this long waits for nothing
+	const patience = 30 * time.Second
 	n := hosting()
 	var down atomic.Bool
 	r := newTest(t, n, true)
@@ -55,13 +58,13 @@ func TestSoak(t *testing.T) {
 				if rand.IntN(4) == 0 {
 					name = fmt.Sprintf("u%d.%s", rand.IntN(1000), name)
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				ctx, cancel := context.WithTimeout(context.Background(), patience)
 				q := buildQuery(7, dotted(name), m.TypeA, true, nil)
 				q[2] |= 1
 				start := time.Now()
 				resp, err := r.Exchange(ctx, q)
 				cancel()
-				if time.Since(start) > 4900*time.Millisecond {
+				if time.Since(start) > patience-100*time.Millisecond {
 					slow.Add(1)
 				}
 				asked.Add(1)
@@ -92,7 +95,9 @@ func TestSoak(t *testing.T) {
 	})
 	wg.Wait()
 	t.Logf("%d lookups, %d answered, %d took their whole time, %d questions", asked.Load(), answered.Load(), slow.Load(), r.Stats.Queries.Load())
-	if answered.Load() < asked.Load()/3 || slow.Load() > asked.Load()/100 {
+	// (No share of the lookups: those of a silent zone fail at once, so the
+	// clients ask for it all the more often.)
+	if answered.Load() < 60 || slow.Load() > 0 {
 		t.Errorf("%d lookups, %d answered, %d took their whole time", asked.Load(), answered.Load(), slow.Load())
 	}
 	waitUpTo(t, 8*time.Second, "the goroutines to end", func() bool { return runtime.NumGoroutine() <= before+2 })

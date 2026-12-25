@@ -391,21 +391,23 @@ const (
 
 var errSilent = errors.New("none of its servers answered")
 
-func (z *silentZones) wait(zone string, now time.Time) error {
+// wait returns an error while zone's servers are not to be asked. probe:
+// they are silent, and this lookup is the one to try them again.
+func (z *silentZones) wait(zone string, now time.Time) (probe bool, err error) {
 	if z.known.Load() == 0 {
-		return nil
+		return false, nil
 	}
 	z.mu.Lock()
 	defer z.mu.Unlock()
 	s := z.m[zone]
 	if s == nil {
-		return nil
+		return false, nil
 	}
 	if now.Before(s.till) {
-		return fmt.Errorf("%w %s ago; asked again soon", errSilent, max(now.Sub(s.since), 0).Round(time.Second))
+		return false, fmt.Errorf("%w %s ago; asked again soon", errSilent, max(now.Sub(s.since), 0).Round(time.Second))
 	}
 	s.till = now.Add(silentProbe)
-	return nil
+	return true, nil
 }
 
 func (z *silentZones) failed(zone string, now time.Time) {

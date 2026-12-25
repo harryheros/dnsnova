@@ -362,6 +362,45 @@ func TestSilentZone(t *testing.T) {
 	}
 }
 
+// Servers that refuse shortened names were down, and are back: the lookup
+// that tries them again also asks for the full name, and finds out.
+func TestSilentZoneThatRefusesShortNamesIsBack(t *testing.T) {
+	n := world()
+	r := newTest(t, n, true)
+	var clock atomic.Int64
+	r.now = func() time.Time { return time.Now().Add(time.Duration(clock.Load())) }
+	send := r.send
+	var down atomic.Bool
+	r.send = func(ctx context.Context, a netip.AddrPort, q []byte, tcp bool) ([]byte, error) {
+		if a.Addr() == exA || a.Addr() == ex2A {
+			if down.Load() {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			msg, _, err := m.ParseQuery(q)
+			if err == nil && (msg.Name == dotted("c.example.com.") || msg.Name == dotted("b.c.example.com.")) {
+				return buildMessage(msg.ID, m.FlagQR|m.RcodeRefused, msg.Name, msg.Type, nil, nil, nil, false, false, nil), nil
+			}
+		}
+		return send(ctx, a, q, tcp)
+	}
+	down.Store(true)
+	if _, err := askCtx(r, "a.b.c.example.com.", m.TypeA, false); err == nil {
+		t.Fatal("answered")
+	}
+	if r.SilentZones() != 1 {
+		t.Fatal("not held to be silent")
+	}
+	down.Store(false)
+	clock.Store(int64(31 * time.Second))
+	if got := addrs(ask(t, r, "a.b.c.example.com.", m.TypeA)); len(got) != 1 {
+		t.Fatal(got)
+	}
+	if r.SilentZones() != 0 {
+		t.Fatal("still held to be silent")
+	}
+}
+
 // When the network here is down everything is silent. Top-level domains
 // are asked again the moment it is back.
 func TestTopLevelIsNeverSilent(t *testing.T) {
@@ -384,14 +423,15 @@ func TestTopLevelIsNeverSilent(t *testing.T) {
 		z.failed(dotted("com."), now)
 		z.failed(dotted("example.com."), now)
 	}
-	if z.wait("", now) != nil || z.wait(dotted("com."), now) != nil || z.wait(dotted("example.com."), now) == nil {
+	wait := func(zone string, now time.Time) error { _, err := z.wait(zone, now); return err }
+	if wait("", now) != nil || wait(dotted("com."), now) != nil || wait(dotted("example.com."), now) == nil {
 		t.Fatal("which zones count as silent")
 	}
-	if z.wait(dotted("example.com."), now.Add(silentPauseMax)) != nil {
+	if wait(dotted("example.com."), now.Add(silentPauseMax)) != nil {
 		t.Fatal("a pause longer than the longest")
 	}
 	z.answered(dotted("example.com."))
-	if z.wait(dotted("example.com."), now) != nil || z.known.Load() != 0 {
+	if wait(dotted("example.com."), now) != nil || z.known.Load() != 0 {
 		t.Fatal("not forgotten after an answer")
 	}
 }

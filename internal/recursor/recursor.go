@@ -382,6 +382,10 @@ type task struct {
 	splice     *splice
 	// check: the lookup in progress is validated (resolve)
 	check bool
+	// probing: the silent zone this lookup tries again. Should its servers
+	// refuse the shortened name, they are asked for the full one at once:
+	// the pause (silentZones) is for the other lookups.
+	probing string
 	// pool: the budgets once lookups made at the same time share them
 	// (help); id: tells flights who waits for whom
 	pool *pool

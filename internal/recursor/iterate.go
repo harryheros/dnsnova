@@ -422,9 +422,13 @@ func (r *Recursor) query(ctx context.Context, t *task, d *delegation, name strin
 // queryVia is query through exit ex (nil: from here).
 func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name string, qtype uint16, minimized bool, ex *exitPath) (*message, error) {
 	cfg := r.cfg.Load()
-	if ex == nil && t.trace == nil {
-		if err := r.silent.wait(d.zone, r.now()); err != nil {
+	if ex == nil && t.trace == nil && (t.probing == "" || t.probing != d.zone) {
+		probe, err := r.silent.wait(d.zone, r.now())
+		if err != nil {
 			return nil, &unreachable{zone: d.zone, name: name, qtype: qtype, servers: len(d.ns), why: []string{err.Error()}}
+		}
+		if probe {
+			t.probing = d.zone
 		}
 	}
 	// through an exit (private locality): its own sockets and what it knows
@@ -790,8 +794,11 @@ func (r *Recursor) queryVia(ctx context.Context, t *task, d *delegation, name st
 			return nil, ctx.Err()
 		}
 	}
-	if ex == nil && tried > 0 && !heard && !minimized && r.Healthy() {
-		r.silent.failed(d.zone, r.now())
+	if ex == nil && !minimized {
+		t.probing = "" // it has tried, with the full name too
+		if tried > 0 && !heard && r.Healthy() {
+			r.silent.failed(d.zone, r.now())
+		}
 	}
 	return nil, &unreachable{zone: d.zone, name: name, qtype: qtype, servers: len(d.ns), why: why}
 }

@@ -12,7 +12,7 @@ import (
 	"unicode"
 )
 
-const toolkitLine = "Part of the [Nova infrastructure toolkit](https://github.com/harryheros)."
+const familyLine = "Part of the [Nova family](https://github.com/harryheros)."
 
 var (
 	linkRE    = regexp.MustCompile(`\]\(([^)\s]+)\)`)
@@ -97,8 +97,8 @@ func TestReadmeHeaderAndFooter(t *testing.T) {
 		t.Error("the License section must say where to ask for a commercial license")
 	}
 	lines := strings.Split(strings.TrimRight(readme, "\n"), "\n")
-	if last := lines[len(lines)-1]; last != toolkitLine {
-		t.Errorf("README must end with the toolkit line, ends with %q", last)
+	if last := lines[len(lines)-1]; last != familyLine {
+		t.Errorf("README must end with the family line, ends with %q", last)
 	}
 }
 
