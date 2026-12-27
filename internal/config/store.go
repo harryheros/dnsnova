@@ -17,6 +17,9 @@ import (
 // HistoryLimit is how many previous versions of the file are kept.
 const HistoryLimit = 10
 
+// maxFileSize is the largest file read, and so the largest written.
+const maxFileSize = 1 << 20
+
 // ErrConflict means the file changed on disk since the caller last read it.
 var ErrConflict = errors.New("the configuration file was changed by someone else; reload it and try again")
 
@@ -101,12 +104,12 @@ func readFile(path string) ([]byte, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if fi.Size() > 1<<20 {
-		return nil, nil, fmt.Errorf("%s is larger than 1 MiB", path)
-	}
-	src, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
+	src, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(src) > maxFileSize {
+		return nil, nil, fmt.Errorf("%s is larger than 1 MiB", path)
 	}
 	return src, fi, nil
 }
@@ -133,36 +136,104 @@ func (s *Store) Changed() bool {
 
 // Write replaces the file with src after validating it. expectedHash must be
 // the hash of the version the caller edited; if the file changed since then,
-// ErrConflict is returned and nothing is written.
+// ErrConflict is returned and nothing is written. A file that is gone is
+// written again: the running server may hold the only copy of its settings.
 func (s *Store) Write(src []byte, expectedHash string) (*Snapshot, error) {
-	cfg, doc, warns, err := Load(src)
+	snap, change, err := s.Try(src, expectedHash)
 	if err != nil {
 		return nil, err
+	}
+	change.Keep()
+	return snap, nil
+}
+
+// Change is a file written by Try, until it is known whether it works.
+type Change struct {
+	s     *Store
+	hash  string // of the file written
+	saved string // the history file of the version it replaced, or ""
+}
+
+// Try is Write for a configuration that may turn out not to work: the caller
+// ends it with Keep or Undo. Until then no old version is removed, so that a
+// change that is refused leaves the history as it was.
+func (s *Store) Try(src []byte, expectedHash string) (*Snapshot, *Change, error) {
+	if len(src) > maxFileSize {
+		return nil, nil, errors.New("the configuration would be larger than 1 MiB, more than is read at the next start")
+	}
+	cfg, doc, warns, err := Load(src)
+	if err != nil {
+		return nil, nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	cur, _, err := readFile(s.Path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
+		return nil, nil, err
 	}
 	if err == nil && HashOf(cur) != expectedHash {
-		return nil, ErrConflict
+		return nil, nil, ErrConflict
 	}
+	change := &Change{s: s, hash: HashOf(src)}
 	if err == nil {
-		if err := s.saveHistory(cur); err != nil {
-			return nil, fmt.Errorf("saving history: %w", err)
+		if change.saved, err = s.saveHistory(cur); err != nil {
+			return nil, nil, fmt.Errorf("saving history: %w", err)
 		}
 	}
+	if err := s.replaceLocked(src); err != nil {
+		change.forget()
+		return nil, nil, err
+	}
+	return &Snapshot{Config: cfg, Doc: doc, Hash: s.hash, Warnings: warns}, change, nil
+}
+
+func (s *Store) replaceLocked(src []byte) error {
 	if err := writeAtomic(s.Path, src); err != nil {
-		return nil, err
+		return err
 	}
 	fi, err := os.Stat(s.Path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	s.hash, s.modTime, s.size = HashOf(src), fi.ModTime(), fi.Size()
-	return &Snapshot{Config: cfg, Doc: doc, Hash: s.hash, Warnings: warns}, nil
+	return nil
+}
+
+// forget removes the replaced version from the history.
+func (c *Change) forget() {
+	if c.saved != "" {
+		os.Remove(c.saved)
+	}
+}
+
+// Keep ends a change that works: the versions past HistoryLimit go.
+func (c *Change) Keep() {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	list, _ := c.s.historyLocked()
+	for i := HistoryLimit; i < len(list); i++ {
+		os.Remove(filepath.Join(c.s.HistoryDir, list[i].Name))
+	}
+}
+
+// Undo ends a change that does not work: src, the configuration before it,
+// is the file again, and the history is as before.
+func (c *Change) Undo(src []byte) error {
+	c.s.mu.Lock()
+	defer c.s.mu.Unlock()
+	cur, _, err := readFile(c.s.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil && HashOf(cur) != c.hash {
+		return ErrConflict
+	}
+	if err := c.s.replaceLocked(src); err != nil {
+		return err
+	}
+	c.forget()
+	return nil
 }
 
 // writeAtomic writes data to a temporary file in the same directory, syncs it
@@ -210,14 +281,14 @@ type HistoryEntry struct {
 	Saved time.Time
 }
 
-func (s *Store) saveHistory(src []byte) error {
+// saveHistory adds src to the history and returns its file.
+func (s *Store) saveHistory(src []byte) (string, error) {
 	if err := os.MkdirAll(s.HistoryDir, 0o750); err != nil {
-		return err
+		return "", err
 	}
-	base := strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path))
 	list, err := s.historyLocked()
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Names sort by time, to the millisecond, and the newest name sorts
 	// last: a version is named after the later of now and one millisecond
@@ -229,47 +300,47 @@ func (s *Store) saveHistory(src []byte) error {
 		now = s.now
 	}
 	t := now().UTC().Truncate(time.Millisecond)
-	for _, e := range list {
-		if last, ok := historyTime(base, e.Name); ok {
-			if !t.After(last) {
-				t = last.Add(time.Millisecond)
-			}
-			break // newest first
+	if len(list) > 0 { // newest first
+		if last, _ := s.historyTime(list[0].Name); !t.After(last) {
+			t = last.Add(time.Millisecond)
 		}
 	}
 	var name string
 	for {
-		name = filepath.Join(s.HistoryDir, fmt.Sprintf("%s-%s.toml", base, t.Format(historyLayout)))
+		name = filepath.Join(s.HistoryDir, s.historyPrefix()+t.Format(historyLayout)+".toml")
 		if _, err := os.Lstat(name); errors.Is(err, os.ErrNotExist) {
 			break
+		} else if err != nil {
+			return "", err // another name would not help
 		}
 		t = t.Add(time.Millisecond)
 	}
-	if err := writeAtomic(name, src); err != nil {
-		return err
-	}
-	if list, err = s.historyLocked(); err != nil {
-		return err
-	}
-	for i := HistoryLimit; i < len(list); i++ {
-		os.Remove(filepath.Join(s.HistoryDir, list[i].Name))
-	}
-	return nil
+	return name, writeAtomic(name, src)
 }
 
 const historyLayout = "20060102-150405.000"
 
-// historyTime reads the time in a version's name (<base>-<time>.toml).
-func historyTime(base, name string) (time.Time, bool) {
-	v, ok := strings.CutPrefix(strings.TrimSuffix(name, ".toml"), base+"-")
+// historyPrefix starts the names of this file's versions. Configuration
+// files in one directory share the history directory.
+func (s *Store) historyPrefix() string {
+	return strings.TrimSuffix(filepath.Base(s.Path), filepath.Ext(s.Path)) + "-"
+}
+
+// historyTime reads the time in a version's name (<file>-<time>.toml). It
+// is false for anything else: another file's version, or a path.
+func (s *Store) historyTime(name string) (time.Time, bool) {
+	v, ok := strings.CutPrefix(name, s.historyPrefix())
 	if !ok {
+		return time.Time{}, false
+	}
+	if v, ok = strings.CutSuffix(v, ".toml"); !ok {
 		return time.Time{}, false
 	}
 	t, err := time.Parse(historyLayout, v)
 	return t, err == nil
 }
 
-// History lists saved versions, newest first.
+// History lists the saved versions of this file, newest first.
 func (s *Store) History() ([]HistoryEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -286,7 +357,7 @@ func (s *Store) historyLocked() ([]HistoryEntry, error) {
 	}
 	var out []HistoryEntry
 	for _, e := range ents {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".toml") {
+		if _, ok := s.historyTime(e.Name()); !ok || e.IsDir() {
 			continue
 		}
 		info, err := e.Info()
@@ -299,8 +370,16 @@ func (s *Store) historyLocked() ([]HistoryEntry, error) {
 	return out, nil
 }
 
-// ClearHistory deletes every saved version and returns how many there
-// were. A secret taken out of the configuration (a webhook address, a key)
+// ReadHistory returns a saved version of this file.
+func (s *Store) ReadHistory(name string) ([]byte, error) {
+	if _, ok := s.historyTime(name); !ok {
+		return nil, errors.New("invalid history entry")
+	}
+	return os.ReadFile(filepath.Join(s.HistoryDir, name))
+}
+
+// ClearHistory deletes every saved version of this file and returns how many
+// there were. A secret taken out of the configuration (a webhook address, a key)
 // otherwise stays in the last versions until ten more changes push it out.
 func (s *Store) ClearHistory() (int, error) {
 	s.mu.Lock()
@@ -322,10 +401,7 @@ func (s *Store) ClearHistory() (int, error) {
 // Restore makes a saved version current. The version being replaced is
 // itself kept in history, so a restore can be undone.
 func (s *Store) Restore(name, expectedHash string) (*Snapshot, error) {
-	if name != filepath.Base(name) || !strings.HasSuffix(name, ".toml") {
-		return nil, errors.New("invalid history entry")
-	}
-	src, _, err := readFile(filepath.Join(s.HistoryDir, name))
+	src, err := s.ReadHistory(name)
 	if err != nil {
 		return nil, err
 	}

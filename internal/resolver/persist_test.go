@@ -199,3 +199,43 @@ func FuzzLoadCache(f *testing.F) {
 		}
 	})
 }
+
+// Answers from the servers of a forwarded domain are not served after a
+// restart with other servers, as a running server drops them (SetSettings).
+func TestCacheLoadChecksForwards(t *testing.T) {
+	c := &clock{t: time.Now()}
+	with := func(spec string) Settings {
+		s := settings()
+		if spec != "" {
+			s.Forward = NewForwards(spec)
+			s.Forward.Add("corp.test", dnstest.Exchanger{Auth: dnstest.NewAuth()})
+		}
+		return s
+	}
+	for _, tc := range []struct {
+		saved, now string
+		want       int
+	}{
+		{"old office", "old office", 1},
+		{"old office", "new office", 0},
+		{"old office", "", 0},
+		{"", "new office", 0},
+		{"", "", 1},
+	} {
+		r, _ := restarted(c, with(tc.saved))
+		r.Resolve(dnstest.Query(1, "dc1.corp.test", m.TypeA, false, false), true)
+		var buf bytes.Buffer
+		if n, err := r.SaveCache(&buf); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+		r2, _ := restarted(c, with(tc.now))
+		if n, err := r2.LoadCache(&buf); n != tc.want || err != nil {
+			t.Errorf("saved with %q, started with %q: %d entries, %v; want %d", tc.saved, tc.now, n, err, tc.want)
+		}
+	}
+	// without forwards the file is that of 2.4.0 and before
+	s := settings()
+	if !bytes.Equal(s.netID(), s.ECS) {
+		t.Error("caches saved by earlier versions would be dropped")
+	}
+}

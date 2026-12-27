@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
 	"os"
@@ -158,5 +159,40 @@ func TestCachePersistAutoFollowsMode(t *testing.T) {
 	s2.Shutdown()
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatal("private mode: cache saved by default")
+	}
+}
+
+// A forwarded domain whose servers are changed while DNSNova is stopped is
+// asked for at the new ones after the start.
+func TestForwardChangedWhileStopped(t *testing.T) {
+	before, after := dnstest.Serve(t), dnstest.Serve(t)
+	s, _, path := start(t, "\n[cache]\npersist = true\n\n[local]\nforward = [\"corp.test "+before.Addr+"\"]\n")
+	ask := func(s *Server) {
+		t.Helper()
+		udp, _, _, _ := s.Addrs()
+		if _, err := udpAsk(t, udp[0], dnstest.Query(1, "dc1.corp.test", m.TypeA, false, false), 2*time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask(s)
+	s.Shutdown()
+	src, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, bytes.ReplaceAll(src, []byte(before.Addr), []byte(after.Addr)), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	s2, err := New(config.NewStore(path), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s2.Shutdown)
+	ask(s2)
+	if b, a := before.Count("dc1.corp.test."), after.Count("dc1.corp.test."); b != 1 || a != 1 {
+		t.Errorf("the servers before were asked %d times, those after %d times; want 1 and 1", b, a)
 	}
 }

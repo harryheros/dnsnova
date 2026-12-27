@@ -4,6 +4,30 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.4.1 (2026-12-26)
+
+**Fixes for the settings history and the saved cache.** The configuration
+file is that of 2.4.0. With `local.forward` set and the cache kept across
+restarts, the first start after the upgrade begins with an empty cache.
+
+### Fixed
+
+- **Changes that are refused no longer use up the settings history.** A
+  mistyped address, which DNSNova refuses and undoes, used to add two
+  versions, one of them never in effect: after five, every earlier version
+  was gone. The history is now as before, also when the file could not be
+  written.
+- **Forwarded domains whose servers were changed while DNSNova was stopped**
+  were answered from the saved cache, with what the old servers had said,
+  until those answers expired. Such a cache is now left out at the start, as
+  a running server already dropped it.
+- **Configuration files in one directory have histories of their own.** Each
+  used to list, count and delete the versions of the others.
+- The web interface could save a configuration larger than 1 MiB, which was
+  then not read at the next start. It is now refused.
+- Saving no longer hangs when the file system refuses the name of a history
+  file, because it is too long or the disk has an error.
+
 ## 2.4.0 (2026-12-24)
 
 **Names that are not in the cache resolve faster.** Measured against a small

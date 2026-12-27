@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -376,24 +375,26 @@ func (s *Server) ApplyConfig(src []byte, expected string) (*config.Snapshot, err
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	old := s.snap.Load()
-	snap, err := s.Store.Write(src, expected)
+	snap, change, err := s.Store.Try(src, expected)
 	if err != nil {
 		return nil, err
+	}
+	undo := func() {
+		if err := change.Undo(old.Doc.Src); err != nil {
+			s.Log.Error("could not restore the previous configuration file", "err", err)
+		}
 	}
 	// A new address that is not on this machine is most likely a typo:
 	// refuse it here (from a file, it is bound anyway and answered once up).
 	if miss := missingListen(snap.Config, old.Config); len(miss) > 0 {
-		if _, rerr := s.Store.Write(old.Doc.Src, snap.Hash); rerr != nil {
-			s.Log.Error("could not restore the previous configuration file", "err", rerr)
-		}
+		undo()
 		return nil, fmt.Errorf("%s: not an address of this machine", strings.Join(miss, ", "))
 	}
 	if err := s.Apply(snap); err != nil {
-		if _, rerr := s.Store.Write(old.Doc.Src, snap.Hash); rerr != nil {
-			s.Log.Error("could not restore the previous configuration file", "err", rerr)
-		}
+		undo()
 		return nil, err
 	}
+	change.Keep()
 	return snap, nil
 }
 
@@ -404,12 +405,7 @@ func (s *Server) ConfigHistory() ([]config.HistoryEntry, error) { return s.Store
 func (s *Server) ClearConfigHistory() (int, error) { return s.Store.ClearHistory() }
 
 // ConfigHistoryFile implements admin.Backend.
-func (s *Server) ConfigHistoryFile(name string) ([]byte, error) {
-	if name != filepath.Base(name) || !strings.HasSuffix(name, ".toml") || strings.HasPrefix(name, ".") {
-		return nil, errors.New("invalid name")
-	}
-	return os.ReadFile(filepath.Join(s.Store.HistoryDir, name))
-}
+func (s *Server) ConfigHistoryFile(name string) ([]byte, error) { return s.Store.ReadHistory(name) }
 
 // Report implements admin.Backend.
 func (s *Server) Report(span time.Duration) stats.Report { return s.History.Report(span, time.Now()) }

@@ -3,11 +3,13 @@ package resolver
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"hash/crc32"
 	"io"
+	"slices"
 	"time"
 
 	m "github.com/harryheros/dnsnova/internal/dnsmsg"
@@ -25,7 +27,9 @@ import (
 //
 // net says whose network the answers were asked for: the ECS option of
 // ecs.address, or "clients/24/56" when each client's own was sent (whose
-// answers for one network, or for clients without one, are not saved).
+// answers for one network, or for clients without one, are not saved). With
+// local.forward, the SHA-256 of its servers follows: names under those
+// domains were answered by them, and by no others.
 //
 // The cache lifetime is not saved: it is worked out again from the
 // response with the limits in force (cache.min_ttl, max_ttl, ...).
@@ -88,12 +92,19 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 	return len(list), nil
 }
 
-// netID says whose network answers are asked for (see the file format).
+// netID says whose network answers are asked for, and which servers of
+// their own names are forwarded to (see the file format). What changes it
+// also empties the cache of a running server (SetSettings).
 func (s *Settings) netID() []byte {
+	id := s.ECS
 	if p := s.ClientSubnets; p != nil {
-		return fmt.Appendf(nil, "clients/%d/%d", p.Bits4, p.Bits6)
+		id = fmt.Appendf(nil, "clients/%d/%d", p.Bits4, p.Bits6)
 	}
-	return s.ECS
+	if f := s.Forward.spec(); f != "" {
+		sum := sha256.Sum256([]byte(f))
+		id = slices.Concat(id, sum[:])
+	}
+	return id
 }
 
 func appendField(b, f []byte) []byte {
@@ -104,8 +115,9 @@ func appendField(b, f []byte) []byte {
 // LoadCache reads a file written by SaveCache into the cache and returns
 // how many entries it added. Entries past expiration plus serve_stale are left
 // out, and so is everything when the file was saved for another client
-// subnet (ecs.address): those answers were for another network. Nothing is
-// added unless the whole file is intact.
+// subnet (ecs.address) or other forwarded domains: those answers were for
+// another network, or from other servers. Nothing is added unless the whole
+// file is intact.
 func (r *Resolver) LoadCache(rd io.Reader) (int, error) {
 	data, err := io.ReadAll(io.LimitReader(rd, 1<<31))
 	if err != nil {
@@ -125,7 +137,7 @@ func (r *Resolver) LoadCache(rd io.Reader) (int, error) {
 		return 0, ErrCacheFile
 	}
 	if !bytes.Equal(ecs, s.netID()) {
-		return 0, nil // answers for another network
+		return 0, nil // answers for another network, or from other servers
 	}
 	now := r.now()
 	type item struct {
