@@ -132,6 +132,15 @@ type Config struct {
 		// HostsFiles lists absolute paths to /etc/hosts-style files (such as
 		// DHCP lease hosts files) reloaded automatically on change. File only.
 		HostsFiles []string
+		// Domains are domains answered locally only (for example "lan" or
+		// "home.arpa"): names under them not found in local.records,
+		// local.hosts_files or local.forward answer NXDOMAIN and are never
+		// sent upstream.
+		Domains []string
+		// BlockSingleLabel answers single-label names (such as "printer")
+		// with NXDOMAIN when not in local.records, local.hosts_files or
+		// local.forward, instead of sending them upstream.
+		BlockSingleLabel bool
 		// Forward lists "domain server [server...]": names under the domain
 		// are asked from these servers, never from upstreams or recursion
 		// (an office's Active Directory, a router's own names).
@@ -567,6 +576,9 @@ func (c *Config) validate(lines map[string]int) (Errors, []string) {
 		if !strings.HasPrefix(p, "/") || strings.ContainsAny(p, "\r\n\x00") || strings.Contains(p, "..") {
 			bad("local.hosts_files", fmt.Sprintf("%q: must be a clean absolute path", p))
 		}
+	}
+	if _, err := ParseLocalDomains(c.Local.Domains); err != nil {
+		bad("local.domains", err.Error())
 	}
 	if _, err := ParseForwardZones(c.Local.Forward); err != nil {
 		bad("local.forward", err.Error())
@@ -1119,6 +1131,8 @@ var fields = map[string]field{
 	"access.deny":                prefixes(func(c *Config) *[]netip.Prefix { return &c.Access.Deny }),
 	"local.records":              strList(func(c *Config) *[]string { return &c.Local.Records }),
 	"local.hosts_files":          strList(func(c *Config) *[]string { return &c.Local.HostsFiles }),
+	"local.domains":              strList(func(c *Config) *[]string { return &c.Local.Domains }),
+	"local.block_single_label":   boolean(func(c *Config) *bool { return &c.Local.BlockSingleLabel }),
 	"local.forward":              strList(func(c *Config) *[]string { return &c.Local.Forward }),
 	"local.rebinding_protection": boolean(func(c *Config) *bool { return &c.Local.RebindingProtection }),
 	"local.allow_private":        strList(func(c *Config) *[]string { return &c.Local.AllowPrivate }),
@@ -1553,9 +1567,35 @@ func ParseForwardZones(list []string) ([]ForwardZone, error) {
 	return out, nil
 }
 
+// ParseLocalDomains validates local.domains entries (such as "lan" or
+// "home.arpa") and returns them lowercase without a trailing dot.
+func ParseLocalDomains(list []string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, raw := range list {
+		name := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+		if name == "" || len(name) > 253 {
+			return nil, fmt.Errorf("%q: not a valid domain", raw)
+		}
+		for _, l := range strings.Split(name, ".") {
+			if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' || strings.Trim(l, "abcdefghijklmnopqrstuvwxyz0123456789-_") != "" {
+				return nil, fmt.Errorf("%q: not a valid domain", raw)
+			}
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("%q: listed twice", raw)
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out, nil
+}
+
 // Group is one entry of clients.groups: clients on some networks, with
 // their own filtering.
 type Group struct {
+	Links    []string // IPv6 link-local clients on these interfaces
+	NoLocal  bool     // hide local records and hosts files
 	Name     string
 	Networks []netip.Prefix
 	// Filter: "on" (the block lists apply, whichever address they use),
@@ -1575,6 +1615,7 @@ type Group struct {
 // groups belongs to the one with the narrowest network.
 func ParseGroups(list []string) ([]Group, error) {
 	var out []Group
+	links := map[string]bool{}
 	names := map[string]bool{}
 	nets := map[netip.Prefix]string{}
 	for _, e := range list {
@@ -1593,6 +1634,18 @@ func ParseGroups(list []string) ([]Group, error) {
 		for _, w := range f[1:] {
 			lw := strings.ToLower(w)
 			switch {
+			case lw == "nolocal":
+				if g.NoLocal {
+					return nil, fmt.Errorf("%q: nolocal specified twice", e)
+				}
+				g.NoLocal = true
+			case strings.HasPrefix(lw, "link="):
+				link := w[len("link="):]
+				if link == "" || len(link) > 15 || link == "." || link == ".." || strings.ContainsAny(link, "/:%") || links[link] {
+					return nil, fmt.Errorf("%q: invalid or duplicate link", w)
+				}
+				links[link] = true
+				g.Links = append(g.Links, link)
 			case lw == "filter" || lw == "nofilter":
 				if g.Filter != "" {
 					return nil, fmt.Errorf("%q: filter or nofilter, once", e)
@@ -1619,7 +1672,7 @@ func ParseGroups(list []string) ([]Group, error) {
 				if err != nil {
 					a, aerr := netip.ParseAddr(w)
 					if aerr != nil || a.Zone() != "" {
-						return nil, fmt.Errorf("%q: %q is not a network, an address or an option (filter, nofilter, block=, allow=)", e, w)
+						return nil, fmt.Errorf("%q: %q is not a network, an address or an option (filter, nofilter, nolocal, link=, block=, allow=)", e, w)
 					}
 					a = a.Unmap()
 					p = netip.PrefixFrom(a, a.BitLen())
@@ -1632,7 +1685,7 @@ func ParseGroups(list []string) ([]Group, error) {
 				g.Networks = append(g.Networks, p)
 			}
 		}
-		if len(g.Networks) == 0 {
+		if len(g.Networks) == 0 && len(g.Links) == 0 {
 			return nil, fmt.Errorf("%q: a group needs at least one network or address", e)
 		}
 		out = append(out, g)

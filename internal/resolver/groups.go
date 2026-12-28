@@ -10,7 +10,8 @@ import (
 // Group is clients on some networks with filtering of their own
 // (clients.groups).
 type Group struct {
-	Name string
+	NoLocal bool
+	Name    string
 	// Filter: +1 the block lists apply whichever address the clients use,
 	// -1 never, 0 as the address decides.
 	Filter int8
@@ -22,7 +23,8 @@ type Group struct {
 
 // Groups finds a client's group. Built once, then read only.
 type Groups struct {
-	nets []groupNet // narrowest first
+	links map[string]*Group
+	nets  []groupNet // narrowest first
 }
 
 type groupNet struct {
@@ -31,7 +33,7 @@ type groupNet struct {
 }
 
 // NewGroups returns an empty set.
-func NewGroups() *Groups { return &Groups{} }
+func NewGroups() *Groups { return &Groups{links: make(map[string]*Group)} }
 
 // Add puts the clients on p in g.
 func (gs *Groups) Add(p netip.Prefix, g *Group) {
@@ -39,12 +41,20 @@ func (gs *Groups) Add(p netip.Prefix, g *Group) {
 	slices.SortStableFunc(gs.nets, func(a, b groupNet) int { return b.p.Bits() - a.p.Bits() })
 }
 
+// AddLink selects a group by scope for IPv6 link-local sources only.
+func (gs *Groups) AddLink(zone string, g *Group) { gs.links[zone] = g }
+
 // find returns the group of ip (the one with the narrowest network), or nil.
 func (gs *Groups) find(ip netip.Addr) *Group {
 	if gs == nil || !ip.IsValid() {
 		return nil
 	}
-	ip = ip.Unmap()
+	if ip.Is6() && ip.IsLinkLocalUnicast() && ip.Zone() != "" {
+		if g := gs.links[ip.Zone()]; g != nil {
+			return g
+		}
+	}
+	ip = ip.Unmap().WithZone("")
 	for _, n := range gs.nets {
 		if n.p.Contains(ip) {
 			return n.g

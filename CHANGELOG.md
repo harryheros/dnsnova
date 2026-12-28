@@ -4,6 +4,68 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.5.0 (2026-12-28)
+
+**IPv6 link-local clients, per-interface groups, local-only domains, and
+automatic rebinding when an interface is recreated.** Configuration files
+remain compatible with 2.4.0. Saved response caches from 2.4.2 (`DNCACHE2`)
+are retained when compatible; older `DNCACHE1` response caches from 2.4.1
+and earlier are discarded during upgrade because they lack
+resolution-policy provenance.
+
+### Added
+
+- **Per-interface client groups and local-record isolation**
+  (`clients.groups`): `link=<ifname>` matches IPv6 link-local clients on a
+  specific interface, and `nolocal` hides `local.records` and
+  `local.hosts_files` from that group (answering NXDOMAIN locally without
+  sending the query upstream or polluting the shared cache), suited for
+  guest networks.
+- **Local-only domains and single-label blocking** (`local.domains` and
+  `local.block_single_label`, both off/empty by default): names under listed
+  local domains (such as `lan`) or unqualified single-label host lookups
+  (`A`, `AAAA`, `HTTPS`, `SVCB`, such as `printer`) that are not in
+  `local.records`, `local.hosts_files`, or `local.forward` answer NXDOMAIN
+  locally instead of leaking upstream; single-label TLD queries (`DS`,
+  `DNSKEY`, `NS`, `SOA`) continue upstream normally.
+
+### Fixed
+
+- **IPv6 link-local clients were refused by access lists, missed their
+  client group, and shared one rate-limit bucket.** Scoped addresses such as
+  `fe80::2%br0` carried an interface zone that never matched CIDR prefixes
+  (not even `fe80::/10` or `::/0`). Access checks and prefix group matching
+  now strip the zone while preserving it on the socket and for `link=`
+  matching; rate limiting now tracks link-local clients per device (`/128`
+  with zone) and per interface (`fe80::%zone`). MPTCP is disabled on TCP
+  listeners so Linux always reports the incoming interface zone for
+  link-local clients (preventing `link=` and `nolocal` bypass over MPTCP).
+- **Reloading after a network interface is recreated now rebinds stale
+  scoped IPv6 listeners** across UDP (including multi-socket `SO_REUSEPORT`),
+  TCP, DoT, DoQ, HTTPS, plain HTTP DoH, and metrics by resolving the current
+  interface index directly and binding numerically (avoiding Go's 60-second
+  `net` zone cache), without interrupting unchanged listeners; **a rejected
+  reload restores listeners closed early for replacement** (scoped rebinds,
+  HTTPS/HTTP3 or DoH path changes, and wildcard-to-specific admin listener
+  replacements).
+- **Recursive IPv4 fallback no longer abandons slow A lookups when IPv6
+  fails.** Cached failing IPv6 addresses previously satisfied the 5 ms
+  early-return timer during host address discovery; recovery now requests
+  IPv4 addresses directly and waits for a genuinely new address within the
+  resolution deadline.
+- **Cache reads are now generation-consistent during configuration
+  publication.** After an upstream, recursion, forwarding, ECS, or locality
+  change, readers immediately reject entries from incompatible earlier
+  generations even while shard-by-shard eviction is still running, and
+  `SaveCache` skips incompatible entries.
+- **Local forward names keep local ownership for all query types.** Querying
+  `PTR` for a name defined in `local.records` or `local.hosts_files` now
+  answers local `NODATA` (or `NXDOMAIN` for `nolocal` groups) instead of
+  leaking upstream.
+- **Legacy `DNCACHE1` cache files** (from 2.4.1 and earlier, which did not
+  record upstream/validation provenance) are discarded cleanly on upgrade
+  rather than restored with unknown policy provenance.
+
 ## 2.4.2 (2026-12-27)
 
 The configuration file is that of 2.4.0, and a saved cache survives the

@@ -46,7 +46,10 @@ func (s *Server) listenAdmin(addr string) (*adminListener, error) {
 		}
 		s.admin = a
 	}
-	ln, err := net.Listen("tcp", addr)
+	bindAddr, _, _ := resolveListenAddr(addr)
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(false)
+	ln, err := lc.Listen(context.Background(), "tcp", bindAddr)
 	if err != nil {
 		return nil, err
 	}

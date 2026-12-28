@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/netip"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -40,10 +39,12 @@ import (
 // queries across cores; each socket has its own reader. An answer always
 // leaves through the socket its query came in on.
 type udpListener struct {
-	key   string         // the address as configured, to tell which service it is
-	conn  *net.UDPConn   // the first socket (for its address)
-	conns []*net.UDPConn // every socket, conn included
-	wg    sync.WaitGroup
+	key     string         // the address as configured, to tell which service it is
+	zone    string         // interface name when key is a scoped IPv6 address
+	ifIndex int            // interface index when opened
+	conn    *net.UDPConn   // the first socket (for its address)
+	conns   []*net.UDPConn // every socket, conn included
+	wg      sync.WaitGroup
 }
 
 // udpSockets is how many sockets listenUDP opens per address.
@@ -55,9 +56,10 @@ func udpSockets() int {
 }
 
 // dnsListenConfig binds DNS listeners (plain, DoT, DoQ, DoH): an address
-// not on this machine yet is bound anyway (freeBind).
+// not on this machine yet is bound anyway (freeBind). MPTCP is disabled so
+// Linux preserves IPv6 link-local interface zones on accepted TCP sockets.
 func dnsListenConfig(reuse bool) net.ListenConfig {
-	return net.ListenConfig{Control: func(network, address string, c syscall.RawConn) error {
+	lc := net.ListenConfig{Control: func(network, address string, c syscall.RawConn) error {
 		if err := freeBind(network, address, c); err != nil {
 			return err
 		}
@@ -66,13 +68,16 @@ func dnsListenConfig(reuse bool) net.ListenConfig {
 		}
 		return nil
 	}}
+	lc.SetMultipathTCP(false)
+	return lc
 }
 
 func (s *Server) listenUDP(addr string) (*udpListener, error) {
 	n := udpSockets()
 	lc := dnsListenConfig(n > 1)
-	l := &udpListener{key: addr}
-	bind := addr
+	bindAddr, zone, ifIdx := resolveListenAddr(addr)
+	l := &udpListener{key: addr, zone: zone, ifIndex: ifIdx}
+	bind := bindAddr
 	for i := 0; i < n; i++ {
 		pc, err := lc.ListenPacket(context.Background(), "udp", bind)
 		if err != nil {
@@ -91,7 +96,9 @@ func (s *Server) listenUDP(addr string) (*udpListener, error) {
 		}
 		if i == 0 {
 			l.conn = c
-			bind = c.LocalAddr().String() // with port 0 (tests), the port the first socket got
+			// Keep bindAddr's numeric zone for sockets 1..n-1 instead of
+			// c.LocalAddr().String(), which Go formats through its 60s zoneCache.
+			bind = withPort(bindAddr, c.LocalAddr().(*net.UDPAddr).Port)
 		}
 		l.conns = append(l.conns, c)
 	}
@@ -328,19 +335,22 @@ func blockedSource(res resolver.Result) string {
 // ---- TCP (pipelined queries are answered concurrently) ----
 
 type tcpListener struct {
-	key   string // the address as configured
-	proto int
-	ln    net.Listener
-	wg    sync.WaitGroup
-	mu    sync.Mutex
-	conns map[net.Conn]struct{}
+	key     string // the address as configured
+	zone    string
+	ifIndex int
+	proto   int
+	ln      net.Listener
+	wg      sync.WaitGroup
+	mu      sync.Mutex
+	conns   map[net.Conn]struct{}
 }
 
 // listenTCP serves length-prefixed DNS over TCP, or over TLS (DoT) when
 // tlsConf is set.
 func (s *Server) listenTCP(addr string, tlsConf *tls.Config, proto int, name string) (*tcpListener, error) {
+	bindAddr, zone, ifIdx := resolveListenAddr(addr)
 	lc := dnsListenConfig(false)
-	raw, err := lc.Listen(context.Background(), "tcp", addr)
+	raw, err := lc.Listen(context.Background(), "tcp", bindAddr)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +358,7 @@ func (s *Server) listenTCP(addr string, tlsConf *tls.Config, proto int, name str
 	if tlsConf != nil {
 		ln = tls.NewListener(ln, tlsConf)
 	}
-	l := &tcpListener{key: addr, proto: proto, ln: ln, conns: map[net.Conn]struct{}{}}
+	l := &tcpListener{key: addr, zone: zone, ifIndex: ifIdx, proto: proto, ln: ln, conns: map[net.Conn]struct{}{}}
 	l.wg.Add(1)
 	go s.serveTCP(l)
 	s.Log.Info("listening", "proto", name, "addr", ln.Addr().String())
@@ -485,19 +495,33 @@ func writeTCP(c net.Conn, mu *sync.Mutex, resp []byte) {
 
 type httpListener struct {
 	addr, path string
+	zone       string
+	ifIndex    int
 	ln         net.Listener
 	srv        *http.Server
+	done       chan struct{}
 	h3         *quicListener // HTTP/3 on the same address over UDP, if enabled
+}
+
+// reusable reports whether l still matches addr and path and its scoped
+// interface (if any) has not been recreated.
+func (l *httpListener) reusable(addr, path string) bool {
+	return l != nil && l.addr == addr && l.path == path && !zoneStale(l.zone, l.ifIndex)
 }
 
 // listenHTTP serves h on addr: plain HTTP, or HTTPS with HTTP/2 when
 // tlsConf is set.
 func (s *Server) listenHTTP(addr, path string, h http.Handler, tlsConf *tls.Config) (*httpListener, error) {
-	ln, err := net.Listen("tcp", addr)
+	bindAddr, zone, ifIdx := resolveListenAddr(addr)
+	var lc net.ListenConfig
+	lc.SetMultipathTCP(false)
+	ln, err := lc.Listen(context.Background(), "tcp", bindAddr)
 	if err != nil {
 		return nil, err
 	}
-	return s.serveHTTP(ln, addr, path, h, tlsConf), nil
+	l := s.serveHTTP(ln, addr, path, h, tlsConf)
+	l.zone, l.ifIndex = zone, ifIdx
+	return l, nil
 }
 
 func (s *Server) serveHTTP(ln net.Listener, addr, path string, h http.Handler, tlsConf *tls.Config) *httpListener {
@@ -519,15 +543,22 @@ func (s *Server) serveHTTP(ln net.Listener, addr, path string, h http.Handler, t
 		MaxHeaderBytes:    16 << 10,
 	}
 	proto := "http"
+	done := make(chan struct{})
 	if tlsConf != nil {
 		proto = "https"
 		srv.TLSConfig = tlsConf
-		go srv.ServeTLS(ln, "", "") // ServeTLS enables HTTP/2
+		go func() {
+			defer close(done)
+			_ = srv.ServeTLS(ln, "", "") // ServeTLS enables HTTP/2
+		}()
 	} else {
-		go srv.Serve(ln)
+		go func() {
+			defer close(done)
+			_ = srv.Serve(ln)
+		}()
 	}
 	s.Log.Info("listening", "proto", proto, "addr", ln.Addr().String(), "path", path)
-	return &httpListener{addr: addr, path: path, ln: ln, srv: srv}
+	return &httpListener{addr: addr, path: path, ln: ln, srv: srv, done: done}
 }
 
 // listenHTTPS serves h over HTTPS on TCP addr and, when h3Conf is set, over
@@ -538,14 +569,14 @@ func (s *Server) listenHTTPS(addr, path string, h http.Handler, tlsConf, h3Conf 
 		return s.listenHTTP(addr, path, h, tlsConf)
 	}
 	// Bind TCP first: with port 0 (tests) UDP must use the port TCP got.
+	bindAddr, zone, ifIdx := resolveListenAddr(addr)
 	lc := dnsListenConfig(false)
-	ln, err := lc.Listen(context.Background(), "tcp", addr)
+	ln, err := lc.Listen(context.Background(), "tcp", bindAddr)
 	if err != nil {
 		return nil, err
 	}
-	host, _, _ := net.SplitHostPort(addr)
 	port := ln.Addr().(*net.TCPAddr).Port
-	q, err := s.listenH3(net.JoinHostPort(host, strconv.Itoa(port)), path, h, h3Conf)
+	q, err := s.listenH3(withPort(bindAddr, port), path, h, h3Conf)
 	if err != nil {
 		ln.Close()
 		return nil, fmt.Errorf("http3 (udp): %w (set doh.http3 = false to serve HTTP/1.1 and HTTP/2 only)", err)
@@ -556,14 +587,21 @@ func (s *Server) listenHTTPS(addr, path string, h http.Handler, tlsConf, h3Conf 
 		h.ServeHTTP(w, r)
 	})
 	l := s.serveHTTP(ln, addr, path, withAltSvc, tlsConf)
+	l.zone, l.ifIndex = zone, ifIdx
 	l.h3 = q
 	return l, nil
 }
 
 func (l *httpListener) close() {
+	// Release the underlying listener socket before Shutdown so a rollback
+	// reopening the same address never races with Serve/ServeTLS registration.
+	_ = l.ln.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	l.srv.Shutdown(ctx)
+	_ = l.srv.Shutdown(ctx)
+	if l.done != nil {
+		<-l.done
+	}
 	if l.h3 != nil {
 		l.h3.close()
 	}

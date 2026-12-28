@@ -865,7 +865,11 @@ func (r *Recursor) serverAddrs(ctx context.Context, t *task, d *delegation, cfg 
 			out = append(out, a)
 		}
 	}
-	var missing []string
+	type missingHost struct {
+		name   string
+		v4Only bool
+	}
+	var missing []missingHost
 	for _, h := range d.ns {
 		for _, a := range h.addrs {
 			add(a)
@@ -878,10 +882,10 @@ func (r *Recursor) serverAddrs(ctx context.Context, t *task, d *delegation, cfg 
 			switch {
 			case isSub(h.name, d.zone): // in-zone names without glue cannot be found
 			case len(addrs) == 0:
-				missing = append(missing, h.name)
+				missing = append(missing, missingHost{name: h.name})
 			case more && !slices.ContainsFunc(addrs, netip.Addr.Is4):
-				// only IPv6 known, and it failed: its IPv4 addresses too
-				missing = append(missing, h.name)
+				// only IPv6 known, and it failed: look up its IPv4 addresses only
+				missing = append(missing, missingHost{name: h.name, v4Only: true})
 			}
 		}
 	}
@@ -907,7 +911,20 @@ func (r *Recursor) serverAddrs(ctx context.Context, t *task, d *delegation, cfg 
 	have := len(out)
 	for len(missing) > 0 && (len(out) == have || len(out) < enough) {
 		n := min(2, len(missing))
-		for _, a := range r.lookupHosts(ctx, t, missing[:n], types) {
+		batch := missing[:n]
+		hosts := make([]string, n)
+		batchTypes := types
+		allV4Only := true
+		for i, mh := range batch {
+			hosts[i] = mh.name
+			if !mh.v4Only {
+				allV4Only = false
+			}
+		}
+		if allV4Only {
+			batchTypes = []uint16{m.TypeA}
+		}
+		for _, a := range r.lookupHosts(ctx, t, hosts, batchTypes, out) {
 			add(a)
 		}
 		missing = missing[n:]

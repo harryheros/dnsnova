@@ -45,10 +45,12 @@ var errQUICRefused = errors.New("connection refused")
 //   - Idle timeout and stream concurrency come from the configuration in
 //     force when each connection starts, so they change without a restart.
 type quicListener struct {
-	pc *net.UDPConn
-	tr *quic.Transport
-	ln *quic.Listener
-	h3 *http3.Server // HTTP/3 only
+	zone    string
+	ifIndex int
+	pc      *net.UDPConn
+	tr      *quic.Transport
+	ln      *quic.Listener
+	h3      *http3.Server // HTTP/3 only
 
 	wg    sync.WaitGroup
 	mu    sync.Mutex
@@ -58,13 +60,14 @@ type quicListener struct {
 // listenQUIC opens a UDP socket and a QUIC listener offering the ALPN
 // protocols in tlsConf.
 func (s *Server) listenQUIC(addr string, tlsConf *tls.Config) (*quicListener, error) {
+	bindAddr, zone, ifIdx := resolveListenAddr(addr)
 	lc := dnsListenConfig(false)
-	p, err := lc.ListenPacket(context.Background(), "udp", addr)
+	p, err := lc.ListenPacket(context.Background(), "udp", bindAddr)
 	if err != nil {
 		return nil, err
 	}
 	pc := p.(*net.UDPConn)
-	l := &quicListener{pc: pc, conns: map[*quic.Conn]struct{}{}}
+	l := &quicListener{zone: zone, ifIndex: ifIdx, pc: pc, conns: map[*quic.Conn]struct{}{}}
 	l.tr = &quic.Transport{
 		Conn:                pc,
 		VerifySourceAddress: s.quicVerifySource,

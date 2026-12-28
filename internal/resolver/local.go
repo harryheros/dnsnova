@@ -53,6 +53,37 @@ var (
 	wireDDR          = toWire("_dns.resolver.arpa")
 )
 
+// LocalDomainsSet builds a wire-format lookup table for local.domains.
+func LocalDomainsSet(domains []string) map[string]bool {
+	if len(domains) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(domains))
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(d), "."))
+		if d != "" {
+			out[toWire(d)] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// isSingleLabel reports whether wire-format n has exactly one non-empty label
+// (such as "printer", not the root "" and not "a.b").
+func isSingleLabel(n string) bool {
+	return len(n) > 0 && 1+int(n[0]) == len(n)
+}
+
+// isSingleLabelBlockedType reports whether qtype is a host address/endpoint
+// lookup intercepted by local.block_single_label. Infrastructure queries for
+// top-level domains (DS, DNSKEY, NS, SOA, etc.) are left to go upstream.
+func isSingleLabelBlockedType(t uint16) bool {
+	return t == m.TypeA || t == m.TypeAAAA || t == m.TypeHTTPS || t == m.TypeSVCB
+}
+
 // localAnswer returns a locally built response for q, or nil if q should be
 // resolved upstream. Local answers never carry the AD bit.
 func localAnswer(req []byte, q *m.Query, s *Settings) []byte {
@@ -63,32 +94,42 @@ func localAnswer(req []byte, q *m.Query, s *Settings) []byte {
 		}
 		return m.NegativeSOA(req, q, wireResolverArpa, localTTL, m.RcodeNoError)
 	}
-	if !strings.HasSuffix(n, wireArpa) && !strings.HasSuffix(n, wireLocalhost) && !strings.HasSuffix(n, wireInvalid) {
-		return nil
-	}
-	zone, ok := matchZone(n)
-	if !ok {
-		return nil
-	}
-	if zone == wireLocalhost {
-		switch q.Type {
-		case m.TypeA:
-			return m.Answer(req, q, localTTL, []byte{127, 0, 0, 1})
-		case m.TypeAAAA:
-			return m.Answer(req, q, localTTL, []byte{15: 1})
+	if strings.HasSuffix(n, wireArpa) || strings.HasSuffix(n, wireLocalhost) || strings.HasSuffix(n, wireInvalid) {
+		if zone, ok := matchZone(n); ok {
+			if zone == wireLocalhost {
+				switch q.Type {
+				case m.TypeA:
+					return m.Answer(req, q, localTTL, []byte{127, 0, 0, 1})
+				case m.TypeAAAA:
+					return m.Answer(req, q, localTTL, []byte{15: 1})
+				}
+				return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNoError)
+			}
+			if n == zone {
+				return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNoError) // the apex exists
+			}
+			return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNXDomain)
 		}
-		return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNoError)
 	}
-	if n == zone {
-		return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNoError) // the apex exists
+	if len(s.LocalDomains) > 0 {
+		if zone, ok := matchZoneIn(n, s.LocalDomains); ok {
+			return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNXDomain)
+		}
 	}
-	return m.NegativeSOA(req, q, zone, localTTL, m.RcodeNXDomain)
+	if s.BlockSingleLabel && isSingleLabel(n) && isSingleLabelBlockedType(q.Type) {
+		return m.NegativeSOA(req, q, n, localTTL, m.RcodeNXDomain)
+	}
+	return nil
 }
 
 // matchZone finds the local zone that n (wire format) is in.
 func matchZone(n string) (string, bool) {
+	return matchZoneIn(n, localZones)
+}
+
+func matchZoneIn(n string, zones map[string]bool) (string, bool) {
 	for i := 0; i < len(n); {
-		if localZones[n[i:]] {
+		if zones[n[i:]] {
 			return n[i:], true
 		}
 		i += 1 + int(n[i])

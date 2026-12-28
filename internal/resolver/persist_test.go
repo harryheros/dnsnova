@@ -285,14 +285,16 @@ func TestCacheLoadsFilesOfEarlierVersions(t *testing.T) {
 		old := append([]byte("DNCACHE1"), file[len(persistMagic):head]...)
 		old = append(appendField(old, net), rest...)
 		old = binary.BigEndian.AppendUint32(old, crc32.ChecksumIEEE(old))
+		// DN25-06: DNCACHE1 lacked Settings.Source, so it is discarded cleanly
+		// on upgrade rather than restored with unknown policy provenance.
 		r2, _ := restarted(c, s)
-		if n, err := r2.LoadCache(bytes.NewReader(old)); n != 1 || err != nil {
-			t.Errorf("forwards %q: %d entries, %v", forward, n, err)
+		if n, err := r2.LoadCache(bytes.NewReader(old)); n != 0 || err != nil {
+			t.Errorf("legacy DNCACHE1 %q: %d entries, %v (want 0, nil)", forward, n, err)
 		}
 		s.Forward = NewForwards("another")
 		r3, _ := restarted(c, s)
 		if n, err := r3.LoadCache(bytes.NewReader(old)); n != 0 || err != nil {
-			t.Errorf("forwards %q, now others: %d entries, %v", forward, n, err)
+			t.Errorf("legacy DNCACHE1 %q, now others: %d entries, %v", forward, n, err)
 		}
 	}
 }

@@ -321,6 +321,8 @@ func (s *Server) settingsFrom(c *config.Config, st *state) resolver.Settings {
 		DDR:                 ddrFrom(c),
 		CheckZone:           checkZone(c),
 		Local:               s.localNames(c),
+		LocalDomains:        resolver.LocalDomainsSet(c.Local.Domains),
+		BlockSingleLabel:    c.Local.BlockSingleLabel,
 		Rebinding:           rebindingFrom(c),
 		CacheSize:           c.Cache.Size,
 		MinTTL:              c.Cache.MinTTL,
@@ -378,7 +380,7 @@ func groupsFrom(c *config.Config) *resolver.Groups {
 	}
 	gs := resolver.NewGroups()
 	for _, g := range list {
-		rg := &resolver.Group{Name: g.Name, Filter: map[string]int8{"on": 1, "off": -1}[g.Filter]}
+		rg := &resolver.Group{NoLocal: g.NoLocal, Name: g.Name, Filter: map[string]int8{"on": 1, "off": -1}[g.Filter]}
 		if len(g.Block)+len(g.Allow) > 0 {
 			b := filter.NewBuilder()
 			for _, d := range g.Block {
@@ -388,6 +390,9 @@ func groupsFrom(c *config.Config) *resolver.Groups {
 				b.Allow(d)
 			}
 			rg.Rules = b.Set()
+		}
+		for _, link := range g.Links {
+			gs.AddLink(link, rg)
 		}
 		for _, p := range g.Networks {
 			gs.Add(p, rg)
@@ -669,11 +674,11 @@ func (s *Server) syncListeners(c *config.Config) error {
 	var changes []change
 	var reopen []func() // put back listeners closed early to make room
 	rollback := func() {
-		for _, ch := range changes {
-			ch.undo()
+		for i := len(changes) - 1; i >= 0; i-- {
+			changes[i].undo()
 		}
-		for _, f := range reopen {
-			f()
+		for i := len(reopen) - 1; i >= 0; i-- {
+			reopen[i]()
 		}
 	}
 	// A wildcard address and a specific one on the same port cannot both be
@@ -756,21 +761,48 @@ func (s *Server) syncListeners(c *config.Config) error {
 		{s.dot, c.DoT.Listen, s.tlsDoT, stats.DoT, "dot"},
 	}
 	for a := range wantSet(plainListen(c)) {
-		if _, ok := s.udp[a]; !ok {
-			l, err := s.listenUDP(a)
-			if err != nil {
-				rollback()
-				return fmt.Errorf("listen udp %s: %w", a, err)
+		if old, ok := s.udp[a]; ok {
+			if !zoneStale(old.zone, old.ifIndex) {
+				continue
 			}
-			s.udp[a] = l
+			s.Log.Info("rebinding listener after interface change", "proto", "udp", "addr", a, "zone", old.zone, "old_index", old.ifIndex)
 			a := a
-			changes = append(changes, change{undo: func() { l.close(); delete(s.udp, a) }})
+			reopen = append(reopen, func() {
+				if l, err := s.listenUDP(a); err == nil {
+					s.udp[a] = l
+				} else {
+					s.Log.Error("could not reopen listener", "proto", "udp", "addr", a, "err", err)
+				}
+			})
+			old.close()
+			delete(s.udp, a)
 		}
+		l, err := s.listenUDP(a)
+		if err != nil {
+			rollback()
+			return fmt.Errorf("listen udp %s: %w", a, err)
+		}
+		s.udp[a] = l
+		a := a
+		changes = append(changes, change{undo: func() { l.close(); delete(s.udp, a) }})
 	}
 	for _, st := range streams {
 		for a := range wantSet(st.addrs) {
-			if _, ok := st.m[a]; ok {
-				continue
+			if old, ok := st.m[a]; ok {
+				if !zoneStale(old.zone, old.ifIndex) {
+					continue
+				}
+				s.Log.Info("rebinding listener after interface change", "proto", st.name, "addr", a, "zone", old.zone, "old_index", old.ifIndex)
+				m, tlsConf, proto, name, a := st.m, st.tls, st.proto, st.name, a
+				reopen = append(reopen, func() {
+					if l, err := s.listenTCP(a, tlsConf, proto, name); err == nil {
+						m[a] = l
+					} else {
+						s.Log.Error("could not reopen listener", "proto", name, "addr", a, "err", err)
+					}
+				})
+				old.close()
+				delete(st.m, a)
 			}
 			l, err := s.listenTCP(a, st.tls, st.proto, st.name)
 			if err != nil {
@@ -783,8 +815,21 @@ func (s *Server) syncListeners(c *config.Config) error {
 		}
 	}
 	for a := range wantSet(c.DoQ.Listen) {
-		if _, ok := s.doq[a]; ok {
-			continue
+		if old, ok := s.doq[a]; ok {
+			if !zoneStale(old.zone, old.ifIndex) {
+				continue
+			}
+			s.Log.Info("rebinding listener after interface change", "proto", "doq", "addr", a, "zone", old.zone, "old_index", old.ifIndex)
+			a := a
+			reopen = append(reopen, func() {
+				if l, err := s.listenDoQ(a, s.tlsDoQ); err == nil {
+					s.doq[a] = l
+				} else {
+					s.Log.Error("could not reopen listener", "proto", "doq", "addr", a, "err", err)
+				}
+			})
+			old.close()
+			delete(s.doq, a)
 		}
 		l, err := s.listenDoQ(a, s.tlsDoQ)
 		if err != nil {
@@ -801,10 +846,22 @@ func (s *Server) syncListeners(c *config.Config) error {
 	}
 	for a := range wantSet(c.DoH.HTTPSListen) {
 		old, ok := s.https[a]
-		if ok && old.path == dohPaths(c) && (old.h3 != nil) == c.DoH.HTTP3 {
+		if ok && old.reusable(a, dohPaths(c)) && (old.h3 != nil) == c.DoH.HTTP3 {
 			continue
 		}
-		if ok { // the path or HTTP/3 changed: the address must be released first
+		if ok { // the path, HTTP/3 or interface index changed: release the address first
+			a, oldPath := a, old.path
+			var oldH3 *tls.Config
+			if old.h3 != nil {
+				oldH3 = s.tlsH3
+			}
+			reopen = append(reopen, func() {
+				if l, err := s.listenHTTPS(a, oldPath, http.HandlerFunc(s.handleDoH), s.tlsDoH, oldH3); err == nil {
+					s.https[a] = l
+				} else {
+					s.Log.Error("could not reopen listener", "proto", "https", "addr", a, "err", err)
+				}
+			})
 			old.close()
 			delete(s.https, a)
 		}
@@ -819,21 +876,25 @@ func (s *Server) syncListeners(c *config.Config) error {
 	}
 	var newDoH, newMetrics *httpListener
 	var err error
-	if c.DoH.Listen != "" && (s.doh == nil || s.doh.addr != c.DoH.Listen || s.doh.path != dohPaths(c)) {
+	if c.DoH.Listen != "" && !s.doh.reusable(c.DoH.Listen, dohPaths(c)) {
 		if old := s.doh; old != nil && old.addr == c.DoH.Listen {
-			// Same address, other paths: release the address first.
-			old.close()
-			s.doh = nil
+			// Same address, other paths or recreated interface: release first.
+			oldAddr, oldPath := old.addr, old.path
 			reopen = append(reopen, func() {
-				if l, err := s.listenHTTP(old.addr, old.path, http.HandlerFunc(s.handleDoH), nil); err == nil {
+				if l, err := s.listenHTTP(oldAddr, oldPath, http.HandlerFunc(s.handleDoH), nil); err == nil {
 					s.doh = l
+				} else {
+					s.Log.Error("could not reopen listener", "proto", "doh", "addr", oldAddr, "err", err)
 				}
 			})
+			old.close()
+			s.doh = nil
 		}
 		if newDoH, err = s.listenHTTP(c.DoH.Listen, dohPaths(c), http.HandlerFunc(s.handleDoH), nil); err != nil {
 			rollback()
 			return fmt.Errorf("listen doh %s: %w", c.DoH.Listen, err)
 		}
+		changes = append(changes, change{undo: func() { newDoH.close() }})
 	}
 	var newAdmin *adminListener
 	if c.Admin.Listen != "" && (s.adminL == nil || s.adminL.addr != c.Admin.Listen) {
@@ -842,22 +903,24 @@ func (s *Server) syncListeners(c *config.Config) error {
 		if err != nil && s.adminL != nil && collide(s.adminL.addr, c.Admin.Listen) {
 			// ":7000" to "127.0.0.1:7000": stop accepting on the old socket
 			// (the request making this change still finishes) and bind again.
-			s.adminL.ln.Close()
-			if newAdmin, err = s.listenAdmin(c.Admin.Listen); err != nil {
-				if back, e2 := s.listenAdmin(s.adminL.addr); e2 == nil {
-					old := s.adminL
+			old := s.adminL
+			oldAddr := old.addr
+			reopen = append(reopen, func() {
+				if back, e2 := s.listenAdmin(oldAddr); e2 == nil {
 					s.adminL = back
-					go old.close()
+				} else {
+					s.adminL = nil
+					s.Log.Error("could not reopen listener", "proto", "admin", "addr", oldAddr, "err", e2)
 				}
-			}
+				go old.close()
+			})
+			old.ln.Close()
+			newAdmin, err = s.listenAdmin(c.Admin.Listen)
 		}
 		if err != nil && s.sideListenerOptional("admin", c.Admin.Listen, err) {
 			newAdmin = nil
 		} else if err != nil {
 			rollback()
-			if newDoH != nil {
-				newDoH.close()
-			}
 			return fmt.Errorf("listen admin %s: %w", c.Admin.Listen, err)
 		} else {
 			changes = append(changes, change{undo: func() { newAdmin.close() }})
@@ -872,25 +935,32 @@ func (s *Server) syncListeners(c *config.Config) error {
 			newAdminUnix = nil
 		} else if err != nil {
 			rollback()
-			if newDoH != nil {
-				newDoH.close()
-			}
 			return fmt.Errorf("listen admin unix %s: %w", c.Admin.UnixSocket, err)
 		} else {
 			changes = append(changes, change{undo: func() { newAdminUnix.close() }})
 		}
 	}
-	if c.Metrics.Listen != "" && (s.metrics == nil || s.metrics.addr != c.Metrics.Listen) {
+	if c.Metrics.Listen != "" && !s.metrics.reusable(c.Metrics.Listen, "") {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/metrics", s.handleMetrics)
 		mux.HandleFunc("/healthz", s.handleHealth)
+		if old := s.metrics; old != nil && old.addr == c.Metrics.Listen {
+			// Same address with recreated interface: release first.
+			oldAddr := old.addr
+			reopen = append(reopen, func() {
+				if l, err := s.listenHTTP(oldAddr, "", mux, nil); err == nil {
+					s.metrics = l
+				} else {
+					s.Log.Error("could not reopen listener", "proto", "metrics", "addr", oldAddr, "err", err)
+				}
+			})
+			old.close()
+			s.metrics = nil
+		}
 		if newMetrics, err = s.listenHTTP(c.Metrics.Listen, "", mux, nil); err != nil && s.sideListenerOptional("metrics", c.Metrics.Listen, err) {
 			newMetrics = nil
 		} else if err != nil {
 			rollback()
-			if newDoH != nil {
-				newDoH.close()
-			}
 			return fmt.Errorf("listen metrics %s: %w", c.Metrics.Listen, err)
 		}
 	}

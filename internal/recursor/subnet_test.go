@@ -312,3 +312,42 @@ func TestIPv4WhenIPv6Fails(t *testing.T) {
 		t.Fatalf("answers %v", got)
 	}
 }
+
+// DN25-01: when the only cached name-server address is a failing IPv6 address,
+// recovery must wait for the IPv4 lookup even when it takes longer than the
+// 5 ms early-return timer.
+func TestIPv4WhenIPv6FailsDelayed(t *testing.T) {
+	for _, delay := range []time.Duration{time.Millisecond, 40 * time.Millisecond, 100 * time.Millisecond} {
+		t.Run(delay.String(), func(t *testing.T) {
+			n := world()
+			n.servers[comA].zones[0] = zone("com.",
+				"example.com. NS ns1.example.com.", "ns1.example.com. A 192.0.2.10",
+				"v6only.com. NS dns6.host.org.")
+			n.servers[hostA].zones = append(n.servers[hostA].zones, zone("host.org.",
+				"ns.host.org. A 192.0.2.20", "dns6.host.org. A 192.0.2.47", "dns6.host.org. AAAA 2001:db8::99"))
+			n.servers[hostA].zones = n.servers[hostA].zones[1:]
+			n.servers[netip.MustParseAddr("192.0.2.47")] = &fakeServer{zones: []*fakeZone{zone("v6only.com.", "www.v6only.com. A 198.51.100.8")}}
+			send := func(ctx context.Context, addr netip.AddrPort, q []byte, tcp bool) ([]byte, error) {
+				if addr.Addr() == hostA {
+					if parsed, _, err := m.ParseQuery(q); err == nil && parsed.Type == m.TypeA && m.NameString(parsed.Name) == "dns6.host.org." {
+						select {
+						case <-time.After(delay):
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+				}
+				return n.send(ctx, addr, q, tcp)
+			}
+			r := dualStackRecursor(n, send)
+			r.hostV6 = func() bool { return true }
+			r.v6ok.Store(time.Now().UnixNano())
+			if msg := ask(t, r, "dns6.host.org", m.TypeAAAA); len(msg.answer) != 1 {
+				t.Fatalf("AAAA: %d answers", len(msg.answer))
+			}
+			if got := addrs(ask(t, r, "www.v6only.com", m.TypeA)); len(got) != 1 || got[0] != "198.51.100.8" {
+				t.Fatalf("delay %v: answers %v, want [198.51.100.8]", delay, got)
+			}
+		})
+	}
+}

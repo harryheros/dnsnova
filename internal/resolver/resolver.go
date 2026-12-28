@@ -63,6 +63,12 @@ type Settings struct {
 	CheckZone string
 	// Local answers names from local.records (see NewLocalNames).
 	Local *LocalNames
+	// LocalDomains are wire-format domains answered NXDOMAIN locally when
+	// not in Local or Forward (local.domains).
+	LocalDomains map[string]bool
+	// BlockSingleLabel answers single-label names NXDOMAIN locally when not
+	// in Local or Forward (local.block_single_label).
+	BlockSingleLabel bool
 	// Source says who answers and how answers are checked: the upstreams, or
 	// the recursion with what it trusts. Changing it clears the cache, whose
 	// answers another source gave.
@@ -93,9 +99,13 @@ type Settings struct {
 	Locality *locality.Mapper
 
 	// Set by Apply. ups: who is asked; gen: which contents of the cache
-	// lookups under these settings may add to (see cache.gen).
-	ups Exchanger
-	gen uint64
+	// lookups under these settings may add to (see cache.gen); minGen:
+	// the oldest generation of cached entries these settings may read;
+	// viewsMinGen: oldest generation for locality view entries.
+	ups         Exchanger
+	gen         uint64
+	minGen      uint64
+	viewsMinGen uint64
 }
 
 var (
@@ -140,21 +150,35 @@ func (r *Resolver) Apply(s Settings, x Exchanger) {
 	r.setMu.Lock()
 	defer r.setMu.Unlock()
 	old := r.set.Load()
-	s.ups, s.gen = x, 0
+	s.ups, s.gen, s.minGen, s.viewsMinGen = x, 0, 0, 0
 	var drop func(*entry) bool
+	fullDrop, viewsDrop, limitsDrop := false, false, false
 	if old != nil {
-		s.gen = old.gen
+		s.gen, s.minGen, s.viewsMinGen = old.gen, old.minGen, old.viewsMinGen
 		views := old.Locality.Signature() != s.Locality.Signature()
 		limits := old.MinTTL != s.MinTTL || old.MaxTTL != s.MaxTTL || old.MaxNegTTL != s.MaxNegTTL
 		switch {
 		case old.Source != s.Source || !bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets):
-			drop = func(*entry) bool { return true }
+			fullDrop = true
 		case views || limits:
-			drop = func(e *entry) bool { return views && e.views != nil || limits && e.outlives(&s) }
+			viewsDrop, limitsDrop = views, limits
 		}
 	}
-	if drop != nil {
+	if fullDrop || viewsDrop || limitsDrop {
 		s.gen++
+		newGen := s.gen
+		if fullDrop {
+			s.minGen = newGen
+			s.viewsMinGen = newGen
+			drop = func(e *entry) bool { return e.gen < newGen }
+		} else {
+			if viewsDrop {
+				s.viewsMinGen = newGen
+			}
+			drop = func(e *entry) bool {
+				return e.gen < newGen && (viewsDrop && e.views != nil || limitsDrop && e.outlives(&s))
+			}
+		}
 		r.cache.gen.Store(s.gen) // from here on, no lookup under the old settings adds anything
 	}
 	r.set.Store(&s)
@@ -194,9 +218,12 @@ func (r *Resolver) ClearCache() {
 	defer r.setMu.Unlock()
 	s := *r.set.Load()
 	s.gen++
-	r.cache.gen.Store(s.gen)
+	clearGen := s.gen
+	s.minGen = clearGen
+	s.viewsMinGen = clearGen
+	r.cache.gen.Store(clearGen)
 	r.set.Store(&s)
-	r.cache.drop(func(*entry) bool { return true })
+	r.cache.drop(func(e *entry) bool { return e.gen < clearGen })
 }
 
 // CacheCounts returns the number of positive and negative cache entries.
@@ -300,6 +327,10 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	}
 	if loc := r.local.Load(); loc != nil {
 		if resp := loc.answer(req, q); resp != nil {
+			// Do not send a hidden name upstream or put it in the shared cache.
+			if g != nil && g.NoLocal {
+				resp = m.ErrorResponse(req, q, m.RcodeNXDomain)
+			}
 			return f.done(Result{Resp: resp, Q: q, Source: stats.SourceLocal, Status: "local"}, nil), true
 		}
 	}
@@ -331,7 +362,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		}
 		f.cn = &cn
 	}
-	e, ekey := r.cache.lookup(key, f.cn, now, s.ServeStale)
+	e, ekey := r.cache.lookup(key, f.cn, now, s)
 	if e != nil {
 		e.touch()
 	}
@@ -671,9 +702,11 @@ func (r *Resolver) fetch(s *Settings, q *m.Query, view int, cn *clientNet) (*ent
 		// An answer that can still be served stale is better than SERVFAIL.
 		// With each client's own network, the answer the client is served
 		// may be kept for a wider network than the failure would be.
-		old := r.cache.get(key)
+		var old *entry
 		if cn != nil && fwd == nil {
-			old, _ = r.cache.lookup(key, cn, e.stored, s.ServeStale)
+			old, _ = r.cache.lookup(key, cn, e.stored, s)
+		} else {
+			old, _ = r.cache.lookup(key, nil, e.stored, s)
 		}
 		if old != nil && !old.failure && e.stored.Before(old.expire.Add(s.ServeStale)) {
 			e.cacheable = false

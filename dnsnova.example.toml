@@ -170,6 +170,16 @@ records = [
 hosts_files = [
   # "/run/dhcp/hosts",
 ]
+# Domains answered locally only: names under them that are not in records,
+# hosts_files or forward answer NXDOMAIN and are never sent upstream.
+domains = [
+  # "lan",
+  # "home.arpa",
+]
+# Answer single-label host lookups (A, AAAA, HTTPS, SVCB, such as "printer")
+# with NXDOMAIN when not in records, hosts_files or forward, instead of
+# sending them upstream. TLD queries (DS, DNSKEY, NS, SOA) still go upstream.
+block_single_label = false
 # Domains with servers of their own: "domain server [server...]". Names
 # under the domain are asked from these servers only, never from upstreams
 # or the root, and private reverse zones listed here are no longer answered
@@ -191,14 +201,18 @@ allow_private = [
 ]
 
 [clients]
-# Groups of devices, by network, each with its own filtering:
-#   "name network... [filter | nofilter] [block=a.com,b.com] [allow=c.com]"
+# Groups of devices, by network or interface, each with its own filtering:
+#   "name network|link=ifname... [filter | nofilter] [nolocal] [block=a.com,b.com] [allow=c.com]"
+# link=ifname matches IPv6 link-local clients arriving on that interface.
 # filter: the block lists apply on every address; nofilter: never; neither:
-# the address used decides. block= and allow= are the group's own rules
-# (the domain and everything under it); allow wins. A device in several
-# groups belongs to the narrowest network. The query log shows the group.
+# the address used decides. nolocal hides local.records and local.hosts_files
+# (answering NXDOMAIN without leaking upstream, e.g. for guest networks).
+# block= and allow= are the group's own rules (the domain and everything
+# under it); allow wins. A device in several groups belongs to the narrowest
+# network (link= wins for link-local sources). The query log shows the group.
 groups = [
   # "finance 10.1.0.0/24 filter block=facebook.com,tiktok.com",
+  # "guest 10.8.0.0/24 link=br-guest nolocal",
   # "lab 10.9.0.0/16 nofilter",
 ]
 

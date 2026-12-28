@@ -158,15 +158,19 @@ func (c *cache) candidates(key string, cn *clientNet) []string {
 // the expired failure kept coming first, which turned serving stale off
 // for that network and name (RFC 8767: an answer served stale is better
 // than an error).
-func (c *cache) lookup(key string, cn *clientNet, now time.Time, serveStale time.Duration) (*entry, string) {
+func (c *cache) lookup(key string, cn *clientNet, now time.Time, s *Settings) (*entry, string) {
 	if cn == nil {
-		return c.get(key), key
+		e := c.get(key)
+		if !e.usableBy(s) {
+			return nil, key
+		}
+		return e, key
 	}
 	var stale, failed, first *entry
 	skey, fkey, firstKey := key, key, key
 	for _, k := range c.candidates(key, cn) {
 		e := c.get(k)
-		if e == nil {
+		if !e.usableBy(s) {
 			continue
 		}
 		fresh := now.Before(e.expire)
@@ -177,7 +181,7 @@ func (c *cache) lookup(key string, cn *clientNet, now time.Time, serveStale time
 			if failed == nil {
 				failed, fkey = e, k
 			}
-		case !e.failure && stale == nil && now.Before(e.expire.Add(serveStale)):
+		case !e.failure && stale == nil && now.Before(e.expire.Add(s.ServeStale)):
 			stale, skey = e, k
 		}
 		if first == nil {

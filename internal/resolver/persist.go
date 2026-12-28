@@ -36,9 +36,9 @@ import (
 // response with the limits in force (cache.min_ttl, max_ttl, ...).
 const persistMagic = "DNCACHE2"
 
-// persistMagic1 starts the files of 2.4.1 and before. In them, net does not
-// name Settings.Source (and has a hash only with local.forward). They are
-// read once, at the first start after the upgrade.
+// persistMagic1 started the files of 2.4.1 and before, which did not record
+// Settings.Source. Those files are discarded cleanly on upgrade rather than
+// restored with unknown upstream/validation provenance.
 const persistMagic1 = "DNCACHE1"
 
 // ErrCacheFile is returned for a cache file that is damaged or not one.
@@ -60,7 +60,7 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 			// answers that depend on where they are asked from (private
 			// locality) are not kept: short-lived, and one per view; nor
 			// those for one client network
-			if !e.failure && e.cacheable && e.views == nil && !subnetSlot(k) && now.Before(e.expire.Add(s.ServeStale)) {
+			if !e.failure && e.cacheable && e.views == nil && !subnetSlot(k) && e.usableBy(s) && now.Before(e.expire.Add(s.ServeStale)) {
 				list = append(list, struct {
 					key string
 					e   *entry
@@ -167,7 +167,8 @@ func readCache(rd io.Reader, s *Settings, each func(key, msg, ede []byte, stored
 		return false, ErrCacheFile
 	}
 	p.u64() // when it was saved
-	ours = bytes.Equal(p.field(0), s.netID(magic))
+	netField := p.field(0)
+	ours = magic == persistMagic && bytes.Equal(netField, s.netID(magic))
 	for {
 		tag := p.byte()
 		if p.err == nil && tag == 0 {

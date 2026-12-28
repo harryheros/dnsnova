@@ -94,15 +94,15 @@ func (l *LocalNames) lookup(name string) ([]netip.Addr, bool) {
 // answer returns the response for q, or nil when q's name is not listed.
 func (l *LocalNames) answer(req []byte, q *m.Query) []byte {
 	if q.Type == m.TypePTR {
-		targets, ok := l.ptr[q.Name]
-		if !ok {
-			return nil
+		if targets, ok := l.ptr[q.Name]; ok {
+			rd := make([][]byte, len(targets))
+			for i, t := range targets {
+				rd[i] = []byte(t)
+			}
+			return m.AnswerMulti(req, q, localTTLNames, rd)
 		}
-		rd := make([][]byte, len(targets))
-		for i, t := range targets {
-			rd[i] = []byte(t)
-		}
-		return m.AnswerMulti(req, q, localTTLNames, rd)
+		// Not a listed reverse PTR entry: fall through to l.lookup so an
+		// existing forward local name answers local NODATA instead of leaking upstream.
 	}
 	addrs, ok := l.lookup(q.Name)
 	if !ok {

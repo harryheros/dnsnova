@@ -14,6 +14,7 @@ type ACL []netip.Prefix
 
 // Contains reports whether ip is in the list.
 func (a ACL) Contains(ip netip.Addr) bool {
+	ip = ip.Unmap().WithZone("")
 	for _, p := range a {
 		if p.Contains(ip) {
 			return true
@@ -23,14 +24,28 @@ func (a ACL) Contains(ip netip.Addr) bool {
 }
 
 // ClientKey groups addresses the way they are usually allocated: one IPv4
-// address, or one IPv6 /56 (a typical customer allocation).
-func ClientKey(ip netip.Addr) netip.Addr { return mask(ip, 32, 56) }
+// address, one IPv6 /56 (a typical customer allocation), or for IPv6
+// link-local addresses each device individually (/128, preserving its zone).
+func ClientKey(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is6() && ip.IsLinkLocalUnicast() {
+		return ip
+	}
+	return mask(ip, 32, 56)
+}
 
-// NetworkKey is a wider grouping: an IPv4 /24 or an IPv6 /48.
-func NetworkKey(ip netip.Addr) netip.Addr { return mask(ip, 24, 48) }
+// NetworkKey is a wider grouping: an IPv4 /24, an IPv6 /48, or for IPv6
+// link-local addresses one bucket per interface (fe80::%zone).
+func NetworkKey(ip netip.Addr) netip.Addr {
+	ip = ip.Unmap()
+	if ip.Is6() && ip.IsLinkLocalUnicast() {
+		return mask(ip, 32, 64).WithZone(ip.Zone())
+	}
+	return mask(ip, 24, 48)
+}
 
 func mask(ip netip.Addr, v4, v6 int) netip.Addr {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	bits := v6
 	if ip.Is4() {
 		bits = v4
@@ -185,6 +200,12 @@ func hashAddr(a netip.Addr) uint32 {
 		h ^= uint32(c)
 		h *= 16777619
 	}
+	if z := a.Zone(); z != "" {
+		for i := 0; i < len(z); i++ {
+			h ^= uint32(z[i])
+			h *= 16777619
+		}
+	}
 	return h
 }
 
@@ -261,7 +282,7 @@ func (g *Guard) Admit(ip netip.Addr) Verdict {
 // Permitted reports whether ip passes the access list (used when a TCP
 // connection is accepted, before any query arrives).
 func (g *Guard) Permitted(ip netip.Addr) bool {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
 	if len(g.deny) > 0 && g.deny.Contains(ip) {
 		return false
 	}

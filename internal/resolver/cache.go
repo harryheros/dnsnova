@@ -60,6 +60,28 @@ type entry struct {
 	// scopes: not an answer but a name's index of the scopes it has
 	// answers for, bit b-1 for /b: IPv4, IPv6 (see subnet.go)
 	scopes *[2]uint64
+	// gen is the cache generation under which this entry was stored.
+	gen uint64
+}
+
+// usableBy reports whether e belongs to a generation and policy compatible
+// with s: bounded on both sides so neither newer settings read older
+// incompatible entries nor older snapshots consume entries from a newer
+// incompatible generation.
+func (e *entry) usableBy(s *Settings) bool {
+	if e == nil {
+		return false
+	}
+	if e.gen < s.minGen || e.gen > s.gen {
+		return false
+	}
+	if e.outlives(s) {
+		return false
+	}
+	if e.views != nil {
+		return s.Locality != nil && e.gen >= s.viewsMinGen
+	}
+	return true
 }
 
 // variant returns the answer for a client in view: e itself when it is
@@ -395,6 +417,7 @@ func (c *cache) set(key string, e *entry, gen uint64) {
 	if per == 0 || gen != c.gen.Load() {
 		return
 	}
+	e.gen = gen
 	if old, ok := s.m[key]; !ok {
 		for len(s.m) >= per {
 			s.del(c.pick(s))

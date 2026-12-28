@@ -183,8 +183,9 @@ func (r *Recursor) askEarly(ctx context.Context, t *task, name string, qtype uin
 // down one after the other, so that a tangle of zones that need each
 // other's servers cannot fan out). It returns with the first address, and
 // what else is there a moment later; the others are found in the cache if
-// they are needed.
-func (r *Recursor) lookupHosts(ctx context.Context, t *task, hosts []string, types []uint16) []netip.Addr {
+// they are needed. Already-known addresses in known do not trigger the early
+// return, so recovery lookups wait for a genuinely new alternative.
+func (r *Recursor) lookupHosts(ctx context.Context, t *task, hosts []string, types []uint16, known []netip.Addr) []netip.Addr {
 	var out []netip.Addr
 	type job struct {
 		host  string
@@ -197,6 +198,14 @@ func (r *Recursor) lookupHosts(ctx context.Context, t *task, hosts []string, typ
 				jobs = append(jobs, job{h, qt})
 			}
 		}
+	}
+	hasNew := func(addrs []netip.Addr) bool {
+		for _, a := range addrs {
+			if !slices.Contains(known, a) {
+				return true
+			}
+		}
+		return false
 	}
 	type found struct {
 		by    uint64
@@ -223,7 +232,7 @@ func (r *Recursor) lookupHosts(ctx context.Context, t *task, hosts []string, typ
 			for _, qt := range types {
 				out = append(out, r.hostAddrs(ctx, t, h, qt)...)
 			}
-			if len(out) > 0 {
+			if hasNew(out) {
 				break
 			}
 		}
@@ -251,7 +260,7 @@ func (r *Recursor) lookupHosts(ctx context.Context, t *task, hosts []string, typ
 		}
 		helpers = slices.DeleteFunc(helpers, func(h uint64) bool { return h == x.by })
 		out = append(out, x.addrs...)
-		if len(out) > 0 && enough == nil {
+		if hasNew(x.addrs) && enough == nil {
 			timer := time.NewTimer(max(5*time.Millisecond, time.Since(start)/8))
 			defer timer.Stop()
 			enough = timer.C
