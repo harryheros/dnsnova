@@ -104,7 +104,7 @@ func (t *task) help() *task {
 		stack[k] = v
 	}
 	return &task{pool: t.pool, depth: t.depth, stack: stack, private: t.private,
-		view: t.view, pinned: t.pinned, clientView: t.clientView, gen: t.gen}
+		view: t.view, pinned: t.pinned, clientView: t.clientView, gen: t.gen, epoch: t.epoch}
 }
 
 // helpTime is how long what is looked up beside a client's lookup may
@@ -289,7 +289,7 @@ func (r *Recursor) queryOnce(ctx context.Context, t *task, d *delegation, name s
 		return r.query(ctx, t, d, name, qtype, minimized)
 	}
 	own := false
-	v, err := r.fl.do(ctx, t.who(), "q"+d.zone+"\x00"+name, func() (any, error) {
+	v, err := r.fl.do(ctx, t.who(), t.epoch, "q"+d.zone+"\x00"+name, func() (any, error) {
 		own = true
 		return r.query(ctx, t, d, name, qtype, minimized)
 	})
@@ -313,7 +313,7 @@ func (r *Recursor) queryOnce(ctx context.Context, t *task, d *delegation, name s
 // there meanwhile, the servers refer to it when asked for the longer name.
 const noCutTTL = time.Hour
 
-func (r *Recursor) noteNoCut(name, zone string, msg *message) {
+func (r *Recursor) noteNoCut(epoch uint64, name, zone string, msg *message) {
 	ttl := uint32(300)
 	for _, a := range msg.answer {
 		ttl = min(ttl, a.ttl)
@@ -324,7 +324,7 @@ func (r *Recursor) noteNoCut(name, zone string, msg *message) {
 		}
 	}
 	if d := min(time.Duration(ttl)*time.Second, noCutTTL); d > 0 {
-		r.nocuts.set(name, zone, r.now().Add(d))
+		r.nocuts.setFor(epoch, name, zone, r.now().Add(d))
 	}
 }
 
@@ -350,8 +350,8 @@ func (r *Recursor) belowCuts(zone, known, qname string) string {
 // a while. Its servers see no more of the name than they would have.
 const fullNameTime = time.Hour
 
-func (r *Recursor) noteFullNames(zone string) {
-	r.fulls.set(zone, struct{}{}, r.now().Add(fullNameTime))
+func (r *Recursor) noteFullNames(epoch uint64, zone string) {
+	r.fulls.setFor(epoch, zone, struct{}{}, r.now().Add(fullNameTime))
 }
 
 func (r *Recursor) fullNames(zone string) bool {

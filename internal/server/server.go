@@ -96,6 +96,7 @@ type Server struct {
 	Tap *dnstap.Sender
 	// nod reports newly observed domains ([nod]); nil when off.
 	nod      atomic.Pointer[insight.NOD]
+	nodMu    sync.Mutex // orders saving its state against turning it off
 	nodFull  atomic.Bool
 	nodAlert atomic.Bool
 
@@ -104,7 +105,9 @@ type Server struct {
 	snap  atomic.Pointer[config.Snapshot]
 	hash  string
 
-	applyMu sync.Mutex // serializes admin API writes
+	// applyMu is held from reading a configuration until it is applied, or
+	// put back: by the admin API, a reload and a cluster sync alike.
+	applyMu sync.Mutex
 	traceMu sync.Mutex // serializes diagnostic traces across HTTP admin and Unix control socket
 
 	cookieJar *cookie.Jar // DNS Cookies; nil until first turned on (set in Start, then under mu)
@@ -178,6 +181,7 @@ func New(store *config.Store, log *slog.Logger) (*Server, error) {
 		udpInflight: make(chan struct{}, 20000),
 		jobs:        make(chan func()),
 	}
+	s.QArchive.Log = s.Log
 	s.statusPage = admin.NewStatusPage(s)
 	s.al.engine, s.al.secrets = alert.NewEngine(s.Log, ""), &alert.Secrets{}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
@@ -329,10 +333,32 @@ func (s *Server) settingsFrom(c *config.Config, st *state) resolver.Settings {
 		Timeout:             timeout(c),
 		UpstreamConcurrency: c.Limits.UpstreamConcurrency,
 		ZoneConcurrency:     c.Limits.ZoneConcurrency,
+		Source:              answerSource(c),
 		ECS:                 ecsOption(c),
 		ClientSubnets:       subnetPolicy(c),
 		Locality:            st.loc,
 	}
+}
+
+// answerSource says who answers and how answers are checked: another source
+// may answer otherwise (it filters names, or does not validate), so the
+// cache does not outlast a change of it. The order of the upstreams, which
+// of them are fallbacks, and how long they are waited for do not matter:
+// any of them may have given an answer that is cached.
+func answerSource(c *config.Config) string {
+	var b strings.Builder
+	r := &c.Recursion
+	if r.Enabled {
+		ntas := slices.Clone(r.NegativeTrustAnchors)
+		slices.Sort(ntas)
+		fmt.Fprintf(&b, "recursion %t %q %q %q\n", r.DNSSEC, r.RootHints, r.TrustAnchors, ntas)
+	}
+	if !r.Enabled || r.Fallback {
+		ups := slices.Concat(c.Upstream.Primary, c.Upstream.Fallback)
+		slices.Sort(ups)
+		fmt.Fprintf(&b, "upstreams %q\n", slices.Compact(ups))
+	}
+	return b.String()
 }
 
 // subnetPolicy is how much of each client's address is sent, with
@@ -548,6 +574,12 @@ func (s *Server) Start() error {
 // Reload re-reads the configuration file and applies it. On any error the
 // running configuration stays in place.
 func (s *Server) Reload() error {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	return s.reloadLocked()
+}
+
+func (s *Server) reloadLocked() error {
 	snap, err := s.loadSnapshot()
 	if err != nil {
 		return err
@@ -561,8 +593,9 @@ func (s *Server) Reload() error {
 // Apply switches to a loaded configuration: the certificate settings are
 // prepared (files loaded, nothing changed yet), new listeners are opened,
 // then the certificate and the state are swapped, then removed listeners
-// are closed. Cached answers and statistics are kept. If it fails, nothing
-// changes, the certificate in use included.
+// are closed. Statistics are kept, and so are cached answers, unless who
+// answers changed (resolver.Apply). If it fails, nothing changes, the
+// certificate in use included.
 func (s *Server) Apply(snap *config.Snapshot) error {
 	st, err := s.buildState(snap.Config)
 	if err != nil {
@@ -591,15 +624,17 @@ func (s *Server) Apply(snap *config.Snapshot) error {
 	commitCerts()
 	old := s.state.Swap(st)
 	s.snap.Store(snap)
-	s.res.SetSettings(s.settingsFrom(snap.Config, st))
+	// The recursion first, then the resolver in one step: what is looked up
+	// between the two still belongs to the old settings, and nothing that
+	// must go is cached after it.
+	s.Rec.SetConfig(recConfig(snap.Config))
+	s.res.Apply(s.settingsFrom(snap.Config, st), s.exchanger(snap.Config, st))
+	s.applyLocality(snap.Config)
 	s.applyCookies(snap.Config)
 	s.applyRetention(snap.Config)
 	s.QArchive.Configure(archiveSettings(snap.Config))
 	s.Tap.Configure(s.tapSettings(snap.Config))
 	s.applyNOD(snap.Config)
-	s.Rec.SetConfig(recConfig(snap.Config))
-	s.applyLocality(snap.Config)
-	s.res.SetUpstreams(s.exchanger(snap.Config, st))
 	s.Filter.Configure(filterSettings(snap.Config))
 	if !snap.Config.PersistCache() {
 		s.dropCacheFile(snap.Config)
@@ -609,13 +644,21 @@ func (s *Server) Apply(snap *config.Snapshot) error {
 	s.hash = snap.Hash
 	if old != nil {
 		go func() { // let in-flight queries on the old upstreams finish
-			time.Sleep(10 * time.Second)
+			time.Sleep(drainFor(old.cfg))
 			old.close()
 		}()
 	}
 	s.Log.Info("configuration applied", "mode", snap.Config.Server.Mode)
 	s.selfCheck(snap.Config, false)
 	return nil
+}
+
+// drainFor is how long the upstreams of a configuration stay open after it
+// was replaced: until no query that began under it can still be waiting for
+// one. (It was ten seconds, less than upstream.timeout may be, and closing
+// a DoQ or HTTP/3 connection ends the queries on it.)
+func drainFor(c *config.Config) time.Duration {
+	return max(timeout(c), subnetDeadline) + time.Second
 }
 
 // syncListeners opens listeners that the configuration adds and closes the
@@ -1100,11 +1143,18 @@ func (s *Server) WatchConfig(every time.Duration) {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			if s.Store.Changed() {
-				if err := s.Reload(); err != nil {
-					s.Log.Error("configuration file changed but was not applied", "err", err)
-					s.noteReload(err)
-				}
+			if !s.Store.Changed() {
+				continue
+			}
+			s.applyMu.Lock()
+			var err error
+			if s.Store.Changed() { // still: not by the web interface, which applies it itself
+				err = s.reloadLocked()
+			}
+			s.applyMu.Unlock()
+			if err != nil {
+				s.Log.Error("configuration file changed but was not applied", "err", err)
+				s.noteReload(err)
 			}
 		}
 	}

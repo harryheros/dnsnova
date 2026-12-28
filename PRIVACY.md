@@ -81,6 +81,9 @@ is your responsibility.
 | Admin sessions | Memory | 12 idle hours, 7 days at most; lost on restart |
 | Service log | journald | Your journald retention |
 
+A file that could not be deleted when it should be is reported in the service
+log.
+
 The service log records startup, errors, configuration changes (with the
 administrator who made them) and administrator sign-ins, including failed
 ones with their address. It never records queries.

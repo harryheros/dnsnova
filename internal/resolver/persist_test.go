@@ -2,6 +2,7 @@ package resolver
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -201,7 +202,7 @@ func FuzzLoadCache(f *testing.F) {
 }
 
 // Answers from the servers of a forwarded domain are not served after a
-// restart with other servers, as a running server drops them (SetSettings).
+// restart with other servers, as a running server drops them (Apply).
 func TestCacheLoadChecksForwards(t *testing.T) {
 	c := &clock{t: time.Now()}
 	with := func(spec string) Settings {
@@ -229,13 +230,105 @@ func TestCacheLoadChecksForwards(t *testing.T) {
 			t.Fatal(n, err)
 		}
 		r2, _ := restarted(c, with(tc.now))
-		if n, err := r2.LoadCache(&buf); n != tc.want || err != nil {
+		if n, err := r2.LoadCache(bytes.NewReader(buf.Bytes())); n != tc.want || err != nil {
 			t.Errorf("saved with %q, started with %q: %d entries, %v; want %d", tc.saved, tc.now, n, err, tc.want)
 		}
 	}
-	// without forwards the file is that of 2.4.0 and before
+}
+
+// The same for another source of answers (the upstreams, or the recursion
+// with what it trusts).
+func TestCacheLoadChecksSource(t *testing.T) {
+	c := &clock{t: time.Now()}
 	s := settings()
-	if !bytes.Equal(s.netID(), s.ECS) {
-		t.Error("caches saved by earlier versions would be dropped")
+	s.Source = "upstream a"
+	r, _ := restarted(c, s)
+	r.Resolve(dnstest.Query(1, "a.test", m.TypeA, false, false), true)
+	var buf bytes.Buffer
+	if n, err := r.SaveCache(&buf); n != 1 || err != nil {
+		t.Fatal(n, err)
+	}
+	for source, want := range map[string]int{"upstream a": 1, "upstream b": 0, "": 0} {
+		s.Source = source
+		r2, _ := restarted(c, s)
+		if n, err := r2.LoadCache(bytes.NewReader(buf.Bytes())); n != want || err != nil {
+			t.Errorf("started with %q: %d entries, %v; want %d", source, n, err, want)
+		}
+	}
+}
+
+// A file saved by 2.4.1 or before does not say where its answers are from.
+// It is read all the same, so that an upgrade does not empty the cache.
+func TestCacheLoadsFilesOfEarlierVersions(t *testing.T) {
+	c := &clock{t: time.Now()}
+	for _, forward := range []string{"", "office"} {
+		s := settings()
+		s.Source = "upstream a"
+		if forward != "" {
+			s.Forward = NewForwards(forward)
+			s.Forward.Add("corp.test", dnstest.Exchanger{Auth: dnstest.NewAuth()})
+		}
+		r, _ := restarted(c, s)
+		r.Resolve(dnstest.Query(1, "a.test", m.TypeA, false, false), true)
+		var buf bytes.Buffer
+		if n, err := r.SaveCache(&buf); n != 1 || err != nil {
+			t.Fatal(n, err)
+		}
+		// as 2.4.1 wrote it: another magic, and net without the source
+		const head = len(persistMagic) + 8
+		file, net := buf.Bytes(), []byte(nil)
+		rest := file[head+2+int(m.U16(file, head)) : len(file)-4]
+		if forward != "" {
+			sum := sha256.Sum256([]byte(forward))
+			net = sum[:]
+		}
+		old := append([]byte("DNCACHE1"), file[len(persistMagic):head]...)
+		old = append(appendField(old, net), rest...)
+		old = binary.BigEndian.AppendUint32(old, crc32.ChecksumIEEE(old))
+		r2, _ := restarted(c, s)
+		if n, err := r2.LoadCache(bytes.NewReader(old)); n != 1 || err != nil {
+			t.Errorf("forwards %q: %d entries, %v", forward, n, err)
+		}
+		s.Forward = NewForwards("another")
+		r3, _ := restarted(c, s)
+		if n, err := r3.LoadCache(bytes.NewReader(old)); n != 0 || err != nil {
+			t.Errorf("forwards %q, now others: %d entries, %v", forward, n, err)
+		}
+	}
+}
+
+// smallReads fails the test when much of the file is asked for at once.
+type smallReads struct {
+	*bytes.Reader
+	t *testing.T
+}
+
+func (r smallReads) Read(b []byte) (int, error) {
+	if len(b) > 1<<17 {
+		r.t.Fatalf("read %d bytes at once", len(b))
+	}
+	return r.Reader.Read(b)
+}
+
+// Loading reads the file in pieces, rather than into memory first.
+func TestLoadCacheReadsInPieces(t *testing.T) {
+	r, _, c := newTest(t)
+	s := settings()
+	s.UpstreamConcurrency, s.ZoneConcurrency = 0, 0
+	r.SetSettings(s)
+	fill(t, r, 5000)
+	var buf bytes.Buffer
+	if n, err := r.SaveCache(&buf); n != 5000 || err != nil {
+		t.Fatal(n, err)
+	}
+	s.ECS = m.ClientSubnet(netip.MustParsePrefix("1.2.3.0/24")) // not ours: read as far as that
+	r2, _ := restarted(c, s)
+	if n, err := r2.LoadCache(smallReads{bytes.NewReader(buf.Bytes()), t}); n != 0 || err != nil {
+		t.Fatal(n, err)
+	}
+	s.ECS = nil
+	r3, _ := restarted(c, s)
+	if n, err := r3.LoadCache(smallReads{bytes.NewReader(buf.Bytes()), t}); n != 5000 || err != nil {
+		t.Fatal(n, err)
 	}
 }

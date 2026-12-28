@@ -42,10 +42,10 @@ func mapper(t *testing.T, lines ...string) *locality.Mapper {
 	return locality.NewMapper(exits)
 }
 
-// The exits change order while a lookup is upstream: the change waits for
-// it, then forgets what it kept per view. (Before 2.2.1 the lookup kept
-// its variants after they were forgotten, and a client got another exit's
-// answer from the cache: view 2 is exit a now, not b.)
+// The exits change order while a lookup is upstream: what is kept per view
+// is forgotten, and the lookup adds nothing to it afterwards. (Before 2.2.1
+// it did, and a client got another exit's answer from the cache: view 2 is
+// exit a now, not b.) The change does not wait for the lookup.
 func TestLocalityVariantsOfOldExitsNotKept(t *testing.T) {
 	g := &geoUp{calls: map[int]int{}, missing: -1, ttlByVar: []uint32{300, 300, 300}}
 	h := &holdUp{geoUp: g, held: make(chan struct{}), release: make(chan struct{})}
@@ -61,16 +61,12 @@ func TestLocalityVariantsOfOldExitsNotKept(t *testing.T) {
 	changed := make(chan struct{})
 	go func() { r.SetSettings(s2); close(changed) }()
 	select {
-	case <-changed: // (before 2.2.1: at once)
-	case <-time.After(100 * time.Millisecond):
+	case <-changed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the change waits for the lookup")
 	}
 	close(h.release)
 	<-done
-	select {
-	case <-changed:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the settings did not change after the lookup")
-	}
 	if res := r.ResolveOpts(q, Opts{Client: clientA}); res.Status != "miss" {
 		t.Fatalf("%s: an answer kept for the old exits' views", res.Status)
 	}

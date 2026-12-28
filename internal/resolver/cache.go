@@ -37,10 +37,11 @@ type entry struct {
 	failure bool
 
 	negative  bool   // NXDOMAIN or NODATA
-	ttl       uint32 // cache lifetime after clamping
+	ttl       uint32 // cache lifetime within the limits set (see limit)
 	stored    time.Time
 	expire    time.Time
 	cacheable bool
+	raw       uint32 // cache lifetime by its records alone
 
 	nextRefresh atomic.Int64 // unix nanos; throttles background refreshes
 
@@ -90,12 +91,7 @@ func (e *entry) addVariants(resps [][]byte, q *m.Query, view int, s *Settings) {
 			continue
 		}
 		ev.stored = e.stored
-		if ev.signed && !ev.negative {
-			ev.ttl = clampSigned(ev.ttl, s)
-		} else {
-			ev.ttl = clampTTL(ev.ttl, ev.negative, false, s)
-		}
-		if ev.ttl == 0 {
+		if ev.limit(s); !ev.cacheable {
 			continue
 		}
 		ev.expire = ev.stored.Add(time.Duration(ev.ttl) * time.Second)
@@ -122,20 +118,6 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
-}
-
-// dropVariants removes the answers kept per view (private locality).
-func (c *cache) dropVariants() {
-	for i := range c.shards {
-		sh := &c.shards[i]
-		sh.mu.Lock()
-		for k, e := range sh.m {
-			if e.views != nil {
-				delete(sh.m, k)
-			}
-		}
-		sh.mu.Unlock()
-	}
 }
 
 // touch notes that a client was answered from e. Read first: most hits
@@ -179,7 +161,7 @@ func analyze(resp []byte, q *m.Query) (*entry, error) {
 
 	an, ns, ar := int(m.U16(resp, 6)), int(m.U16(resp, 8)), int(m.U16(resp, 10))
 	var minAns, negTTL uint32
-	hasAns, hasSOA := false, false
+	hasAns, hasSOA, hasType := false, false, false
 	collect := func(rr m.RR) uint32 {
 		t := m.U32(resp, rr.TTLOff)
 		if t > 1<<31-1 {
@@ -203,6 +185,9 @@ func analyze(resp []byte, q *m.Query) (*entry, error) {
 		}
 		if rr.Type == typeRRSIG {
 			e.signed = true
+		}
+		if rr.Type == q.Type || q.Type == m.TypeANY {
+			hasType = true
 		}
 		if !e.private && privateRR(resp, rr) {
 			e.private = true
@@ -236,12 +221,17 @@ func analyze(resp []byte, q *m.Query) (*entry, error) {
 	switch {
 	case e.tc:
 		// never cache truncated responses
-	case e.rcode == m.RcodeNoError && hasAns:
+	case e.rcode == m.RcodeNoError && hasAns && (hasType || len(e.cnames) == 0 || !hasSOA):
 		e.ttl, e.cacheable = minAns, true
 	case e.rcode == m.RcodeNoError || e.rcode == m.RcodeNXDomain:
 		e.ttl = 30 // RFC 2308: without an SOA, cache only briefly
 		if hasSOA {
 			e.ttl = negTTL
+		}
+		if hasAns {
+			// The name is an alias, and what does not exist (or has no such
+			// records) is where it leads: true only while the alias is.
+			e.ttl = min(e.ttl, minAns)
 		}
 		e.cacheable, e.negative = true, true
 	case e.rcode == m.RcodeServFail:
@@ -281,30 +271,89 @@ type cache struct {
 	shards   [256]cacheShard
 	perShard atomic.Int64
 	pick     func(s *cacheShard) string // the victim; tests replace it
+	// gen numbers the contents: it goes up when answers are dropped because
+	// they are no longer right (Resolver.Apply, ClearCache). A lookup adds
+	// its answer under the number it began with, and one from before then
+	// is not kept: it may be of the kind that was dropped.
+	gen atomic.Uint64
 }
 
 type cacheShard struct {
 	mu sync.RWMutex
 	m  map[string]*entry
+	// how many of m are positive and negative answers (the rest are
+	// indexes, entry.scopes), so that counting them does not read them all
+	pos, neg int
+}
+
+// put and del are the only ways entries come and go: they keep count.
+func (s *cacheShard) put(key string, e *entry) {
+	s.count(s.m[key], -1)
+	s.count(e, 1)
+	s.m[key] = e
+}
+
+func (s *cacheShard) del(key string) {
+	s.count(s.m[key], -1)
+	delete(s.m, key)
+}
+
+func (s *cacheShard) count(e *entry, n int) {
+	switch {
+	case e == nil || e.scopes != nil:
+	case e.negative:
+		s.neg += n
+	default:
+		s.pos += n
+	}
 }
 
 func newCache(size int) *cache {
 	c := &cache{pick: victim}
-	c.setSize(size)
 	for i := range c.shards {
 		c.shards[i].m = make(map[string]*entry)
 	}
+	c.setSize(size)
 	return c
 }
 
+// setSize changes the capacity. What is over it goes now, a shard at a
+// time, rather than when the next query needs the room.
 func (c *cache) setSize(size int) {
 	// spread over the shards, rounding up: the cache holds at most size+255
 	// entries (before, at least 16 per shard: 4,096 even for size = 100)
-	per := int64(0)
+	per := 0
 	if size > 0 {
-		per = int64((size + 255) / 256)
+		per = (size + 255) / 256
 	}
-	c.perShard.Store(per)
+	if int64(per) >= c.perShard.Swap(int64(per)) {
+		return
+	}
+	for i := range c.shards {
+		c.shards[i].shrink(per)
+	}
+}
+
+// shrink keeps per entries at most, those used lately first. They move to
+// a new map: one that had many more would keep its size.
+func (s *cacheShard) shrink(per int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.m) <= per {
+		return
+	}
+	old := s.m
+	s.m, s.pos, s.neg = make(map[string]*entry, per), 0, 0
+	for _, used := range []bool{true, false} {
+		for k, e := range old {
+			if len(s.m) >= per {
+				return
+			}
+			if e.used.Load() == used {
+				s.put(k, e)
+			}
+		}
+	}
 }
 
 // maxCNAMEs CNAME targets are checked by the filtered service; real chains
@@ -335,22 +384,25 @@ func (c *cache) get(key string) *entry {
 	return e
 }
 
-func (c *cache) set(key string, e *entry) {
-	per := int(c.perShard.Load())
-	if per == 0 {
-		return
-	}
+// set keeps e, found by a lookup that began when the contents were gen.
+func (c *cache) set(key string, e *entry, gen uint64) {
 	s := c.shard(key)
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	// Both read under the lock: what changes them goes through every shard
+	// afterwards, and so finds what was added just before.
+	per := int(c.perShard.Load())
+	if per == 0 || gen != c.gen.Load() {
+		return
+	}
 	if old, ok := s.m[key]; !ok {
 		for len(s.m) >= per {
-			delete(s.m, c.pick(s))
+			s.del(c.pick(s))
 		}
 	} else if old.used.Load() {
 		e.used.Store(true) // a refresh keeps the mark
 	}
-	s.m[key] = e
-	s.mu.Unlock()
+	s.put(key, e)
 }
 
 // evictSample entries are looked at to choose one to evict.
@@ -382,23 +434,23 @@ func victim(s *cacheShard) string {
 
 // sweep removes entries past expiration plus the stale window.
 func (c *cache) sweep(now time.Time, stale time.Duration) {
-	for i := range c.shards {
-		s := &c.shards[i]
-		s.mu.Lock()
-		for k, e := range s.m {
-			if now.After(e.expire.Add(stale)) {
-				delete(s.m, k)
-			}
-		}
-		s.mu.Unlock()
-	}
+	c.drop(func(e *entry) bool { return now.After(e.expire.Add(stale)) })
 }
 
-func (c *cache) clear() {
+// drop removes the entries out reports.
+func (c *cache) drop(out func(*entry) bool) {
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.Lock()
-		s.m = make(map[string]*entry)
+		before := len(s.m)
+		for k, e := range s.m {
+			if out(e) {
+				s.del(k)
+			}
+		}
+		if before > 0 && len(s.m) == 0 {
+			s.m = make(map[string]*entry) // an emptied one would keep its size
+		}
 		s.mu.Unlock()
 	}
 }
@@ -408,16 +460,8 @@ func (c *cache) counts() (positive, negative int) {
 	for i := range c.shards {
 		s := &c.shards[i]
 		s.mu.RLock()
-		for _, e := range s.m {
-			if e.scopes != nil {
-				continue // an index, not an answer
-			}
-			if e.negative {
-				negative++
-			} else {
-				positive++
-			}
-		}
+		positive += s.pos
+		negative += s.neg
 		s.mu.RUnlock()
 	}
 	return
@@ -426,7 +470,14 @@ func (c *cache) counts() (positive, negative int) {
 // flightGroup collapses concurrent fetches of one key into one upstream query.
 type flightGroup struct {
 	mu sync.Mutex
-	m  map[string]*flightCall
+	m  map[flight]*flightCall
+}
+
+// flight is what a fetch is for: the question (flightKey), and the contents
+// of the cache it is to be kept in (cache.gen).
+type flight struct {
+	gen uint64
+	key string
 }
 
 type flightCall struct {
@@ -435,10 +486,10 @@ type flightCall struct {
 	err error
 }
 
-func (g *flightGroup) do(key string, fn func() (*entry, error)) (*entry, error) {
+func (g *flightGroup) do(key flight, fn func() (*entry, error)) (*entry, error) {
 	g.mu.Lock()
 	if g.m == nil {
-		g.m = make(map[string]*flightCall)
+		g.m = make(map[flight]*flightCall)
 	}
 	if c, ok := g.m[key]; ok {
 		g.mu.Unlock()

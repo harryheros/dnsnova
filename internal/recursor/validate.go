@@ -113,10 +113,10 @@ func (r *Recursor) checkSet(ctx context.Context, t *task, cs *cachedSet) (*cache
 			ws.name = wild
 			now := r.now()
 			if t.shared() {
-				r.wilds.set(tkey(wild, cs.set.typ), &cachedSet{set: &ws, zone: cs.zone, sec: secSecure, orig: v.orig},
+				r.wilds.setFor(t.epoch, tkey(wild, cs.set.typ), &cachedSet{set: &ws, zone: cs.zone, sec: secSecure, orig: v.orig},
 					now.Add(time.Duration(v.orig)*time.Second))
 			}
-			r.nsecs.add(signer, nil, p, v.orig, now)
+			r.nsecs.add(t.epoch, signer, nil, p, v.orig, now)
 			return &v, nil
 		}
 		if s, insecure := nsec3sFor(p, cs.set.name, signer); len(s.list) > 0 {
@@ -268,7 +268,7 @@ func (r *Recursor) checkNeg(ctx context.Context, t *task, ne *negEntry, qname st
 		if ok {
 			v.sec, v.cut = secSecure, cut
 			if ne.soa != nil { // remembered for RFC 8198
-				r.nsecs.add(signer, ne.soa, checked, v.orig, now)
+				r.nsecs.add(t.epoch, signer, ne.soa, checked, v.orig, now)
 			}
 			return &v, nil
 		}
@@ -318,7 +318,7 @@ func (r *Recursor) zoneKeys(ctx context.Context, t *task, zone string) (*keyEntr
 			return nil, err
 		}
 	} else {
-		v, err := r.fl.do(ctx, t.who(), key, func() (any, error) {
+		v, err := r.fl.do(ctx, t.who(), t.epoch, key, func() (any, error) {
 			if ke, exp, ok := r.keys.get(zone); ok && r.now().Before(exp) {
 				return ke, nil // found by another lookup a moment ago (keysAhead)
 			}
@@ -351,7 +351,7 @@ func (r *Recursor) fetchKeys(ctx context.Context, t *task, zone string) (*keyEnt
 			ttl = bogusTTL
 		}
 		ttl = min(max(ttl, 5), maxCacheTTL)
-		r.keys.set(zone, ke, now.Add(time.Duration(ttl)*time.Second))
+		r.keys.setFor(t.epoch, zone, ke, now.Add(time.Duration(ttl)*time.Second))
 		return ke, nil
 	}
 	// The keys are asked for now, while the zone above and the DS record
@@ -474,7 +474,7 @@ func (r *Recursor) fetchKeys(ctx context.Context, t *task, zone string) (*keyEnt
 	}
 	ttl = min(ttl, dsTTL, maxCacheTTL)
 	cs := &cachedSet{set: keyset, zone: zone, sec: secSecure, orig: ttl}
-	r.sets.set(tkey(zone, typeDNSKEY), cs, now.Add(time.Duration(ttl)*time.Second))
+	r.sets.setFor(t.epoch, tkey(zone, typeDNSKEY), cs, now.Add(time.Duration(ttl)*time.Second))
 	return keep(&keyEntry{sec: secSecure, keys: keys}, ttl)
 }
 

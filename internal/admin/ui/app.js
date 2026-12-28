@@ -636,7 +636,7 @@ const WIZ_VIEWS = [
   (w, body, render) => {
     // forwarding starts from two encrypted public resolvers; recursion from
     // none, so no other resolver sees a query unless one is added
-    const PRESET = ["https://cloudflare-dns.com/dns-query", "https://dns.quad9.net/dns-query"];
+    const PRESET = ["https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"];
     const prim = h("textarea", { "aria-label": "Upstream resolvers" });
     prim.value = (w.values["upstream.primary"].length ? w.values["upstream.primary"] : w.values["recursion.enabled"] ? [] : PRESET).join("\n");
     const fb = h("textarea", { "aria-label": "Fallback upstreams" });

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/netip"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -26,11 +25,13 @@ const nodEvery = 10 * time.Minute
 // applyNOD starts or stops the detector. Turned off, its file is deleted.
 func (s *Server) applyNOD(c *config.Config) {
 	path := filepath.Join(c.Server.DataDir, nodFile)
+	s.nodMu.Lock()
+	defer s.nodMu.Unlock()
 	if !c.NOD.Enabled {
 		if old := s.nod.Swap(nil); old != nil {
 			s.Log.Info("newly observed domains: off")
 		}
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		if err := remove(path); err != nil {
 			s.Log.Warn("newly observed domains: could not delete the saved state", "err", err)
 		}
 		return
@@ -97,15 +98,15 @@ func (s *Server) nodLoop() {
 }
 
 func (s *Server) nodTick() {
-	n := s.nod.Load()
-	if n == nil {
+	s.nodMu.Lock() // (turned off meanwhile, the file would come back)
+	n, st := s.nod.Load(), s.state.Load()
+	if n == nil || st == nil {
+		s.nodMu.Unlock()
 		return
 	}
-	st := s.state.Load()
-	if st == nil {
-		return
-	}
-	if err := n.SaveFile(filepath.Join(st.cfg.Server.DataDir, nodFile)); err != nil {
+	err := n.SaveFile(filepath.Join(st.cfg.Server.DataDir, nodFile))
+	s.nodMu.Unlock()
+	if err != nil {
 		s.Log.Warn("newly observed domains: state not saved", "err", err)
 	}
 	found := n.TakePending()

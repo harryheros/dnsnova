@@ -465,7 +465,7 @@ func TestNothingBelowAProvenNXDomain(t *testing.T) {
 	r, net := newSignedTest(t)
 	at := netip.MustParseAddr("127.77.0.1") // its name server's address is not in the fixture
 	net.byAddr[at] = []string{dotted("example.net.")}
-	r.storeDeleg(&delegation{zone: dotted("example.net."), ns: []nsHost{{name: dotted("ns-net.dns-host.org."), addrs: []netip.Addr{at}}}, signed: true}, 3600)
+	r.storeDeleg(r.epoch.Load(), &delegation{zone: dotted("example.net."), ns: []nsHost{{name: dotted("ns-net.dns-host.org."), addrs: []netip.Addr{at}}}, signed: true}, 3600)
 	if msg := askDO(t, r, "nope.example.net.", m.TypeA); msg.rcode != m.RcodeNXDomain || msg.flags&m.FlagAD == 0 {
 		t.Fatalf("rcode %d, flags %x", msg.rcode, msg.flags)
 	}

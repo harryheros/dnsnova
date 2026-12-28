@@ -258,16 +258,21 @@ func TestHotReload(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// point at a different upstream: cached answers survive the reload
+	// cached answers survive a reload
+	writeConfig(t, path, auth.Addr, "\n[cache]\nprefetch = false\n")
+	if err := s.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	resp, _ := udpAsk(t, udp[0], dnstest.Query(2, "warm.test", 1, false, false), time.Second)
+	if p := dnstest.Parse(t, resp); p.Rcode != 0 || p.AN != 1 || auth.Count("warm.test.") != 1 {
+		t.Fatal("cache lost on reload")
+	}
+	// a different upstream is asked from then on
 	other := dnstest.Serve(t)
 	other.ServFail.Store(true)
 	writeConfig(t, path, other.Addr, "")
 	if err := s.Reload(); err != nil {
 		t.Fatal(err)
-	}
-	resp, _ := udpAsk(t, udp[0], dnstest.Query(2, "warm.test", 1, false, false), time.Second)
-	if p := dnstest.Parse(t, resp); p.Rcode != 0 || p.AN != 1 {
-		t.Fatal("cache lost on reload")
 	}
 	resp, _ = udpAsk(t, udp[0], dnstest.Query(3, "new.test", 1, false, false), time.Second)
 	if p := dnstest.Parse(t, resp); p.Rcode != m.RcodeServFail || auth.Count("new.test.") != 0 {

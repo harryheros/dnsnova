@@ -332,6 +332,30 @@ console.log(shortValue({ type: "text" }, "https://acme-v02.api.letsencrypt.org/d
 	}
 }
 
+// The setup wizard starts from Cloudflare and Google, written as their
+// buttons add them: a button pressed adds nothing twice.
+func TestUIWizardUpstreams(t *testing.T) {
+	src, err := os.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preset := regexp.MustCompile(`const PRESET = \[([^\]]*)\];`).FindSubmatch(src)
+	if preset == nil {
+		t.Fatal("no preset upstreams")
+	}
+	var want []string
+	for _, name := range []string{"Cloudflare", "Google"} {
+		m := regexp.MustCompile(`\["` + name + `", \[("https://[^"]+")`).FindSubmatch(src)
+		if m == nil {
+			t.Fatalf("no button for %s", name)
+		}
+		want = append(want, string(m[1]))
+	}
+	if got := string(preset[1]); got != strings.Join(want, ", ") {
+		t.Fatalf("preset %s, want %s", got, strings.Join(want, ", "))
+	}
+}
+
 // Every file the pages load from /assets/ is there, and the status page may
 // load those it uses: the interface's mark is mark-crisp.svg, without the
 // halo that blurs mark.svg at rail sizes; mark.svg stays for sign-in.

@@ -87,6 +87,7 @@ enabled = true
 #   quic://dns.example                DNS over QUIC (port 853)
 # Pin a host name to an address to skip the bootstrap lookup:
 #   https://dns.google/dns-query#8.8.8.8
+# Changing the upstreams clears the cache.
 primary = ["https://1.1.1.1/dns-query", "https://1.0.0.1/dns-query"]
 
 # Used only when every primary fails or none answers within fallback_delay.
@@ -103,7 +104,7 @@ fallback_delay = "1.5s"
 [recursion]
 # Resolve names from the root servers instead of forwarding, so no third
 # party sees the queries. DNSSEC validated (root keys KSK-2017 and KSK-2024
-# built in).
+# built in). Turning it on or off clears the cache.
 enabled = false
 dnssec = true
 # Send each server only the part of the name it needs (RFC 9156): the root

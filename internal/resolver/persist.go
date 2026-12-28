@@ -22,20 +22,24 @@ import (
 // arrived, so a damaged or foreign file cannot put anything in the cache
 // that an upstream could not have.
 //
-//	magic "DNCACHE1" | saved (unix ns, int64) | len(net) u16 | net
+//	magic "DNCACHE2" | saved (unix ns, int64) | len(net) u16 | net
 //	repeat: 1 | len(key) u16 | key | len(msg) u16 | msg | len(ede) u16 | ede | stored (unix ns)
+//	0 | CRC-32 (IEEE) u32
 //
 // net says whose network the answers were asked for: the ECS option of
 // ecs.address, or "clients/24/56" when each client's own was sent (whose
-// answers for one network, or for clients without one, are not saved). With
-// local.forward, the SHA-256 of its servers follows: names under those
-// domains were answered by them, and by no others.
+// answers for one network, or for clients without one, are not saved). A
+// SHA-256 of who was asked follows: the servers of local.forward, and
+// Settings.Source.
 //
 // The cache lifetime is not saved: it is worked out again from the
 // response with the limits in force (cache.min_ttl, max_ttl, ...).
-//
-//	0 | CRC-32 (IEEE) u32
-const persistMagic = "DNCACHE1"
+const persistMagic = "DNCACHE2"
+
+// persistMagic1 starts the files of 2.4.1 and before. In them, net does not
+// name Settings.Source (and has a hash only with local.forward). They are
+// read once, at the first start after the upgrade.
+const persistMagic1 = "DNCACHE1"
 
 // ErrCacheFile is returned for a cache file that is damaged or not one.
 var ErrCacheFile = errors.New("not a valid cache file")
@@ -70,7 +74,7 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 	var b []byte
 	b = append(b, persistMagic...)
 	b = binary.BigEndian.AppendUint64(b, uint64(now.UnixNano()))
-	b = appendField(b, s.netID())
+	b = appendField(b, s.netID(persistMagic))
 	bw.Write(b)
 	for _, it := range list {
 		b = append(b[:0], 1)
@@ -92,19 +96,24 @@ func (r *Resolver) SaveCache(w io.Writer) (int, error) {
 	return len(list), nil
 }
 
-// netID says whose network answers are asked for, and which servers of
-// their own names are forwarded to (see the file format). What changes it
-// also empties the cache of a running server (SetSettings).
-func (s *Settings) netID() []byte {
+// netID says whose network answers are asked for, and who is asked, in a
+// file that starts with magic (see the file format). What changes it also
+// empties the cache of a running server (Apply).
+func (s *Settings) netID(magic string) []byte {
 	id := s.ECS
 	if p := s.ClientSubnets; p != nil {
 		id = fmt.Appendf(nil, "clients/%d/%d", p.Bits4, p.Bits6)
 	}
-	if f := s.Forward.spec(); f != "" {
-		sum := sha256.Sum256([]byte(f))
-		id = slices.Concat(id, sum[:])
+	who := s.Forward.spec()
+	if magic == persistMagic1 {
+		if who == "" {
+			return id
+		}
+	} else {
+		who += "\x00" + s.Source
 	}
-	return id
+	sum := sha256.Sum256([]byte(who))
+	return slices.Concat(id, sum[:])
 }
 
 func appendField(b, f []byte) []byte {
@@ -115,66 +124,77 @@ func appendField(b, f []byte) []byte {
 // LoadCache reads a file written by SaveCache into the cache and returns
 // how many entries it added. Entries past expiration plus serve_stale are left
 // out, and so is everything when the file was saved for another client
-// subnet (ecs.address) or other forwarded domains: those answers were for
-// another network, or from other servers. Nothing is added unless the whole
-// file is intact.
-func (r *Resolver) LoadCache(rd io.Reader) (int, error) {
-	data, err := io.ReadAll(io.LimitReader(rd, 1<<31))
-	if err != nil {
+// subnet (ecs.address), with other forwarded domains or another source:
+// those answers were for another network, or from other servers. Nothing is
+// added unless the whole file is intact.
+//
+// The file is read twice, first to see that, then an entry at a time: at
+// no time is all of it in memory beside the cache it becomes.
+func (r *Resolver) LoadCache(f io.ReadSeeker) (int, error) {
+	s := r.set.Load()
+	if s.CacheSize <= 0 {
+		return 0, nil // nothing would be kept
+	}
+	if ours, err := readCache(f, s, nil); err != nil || !ours {
 		return 0, err
 	}
-	if len(data) < len(persistMagic)+8+2+1+4 || string(data[:len(persistMagic)]) != persistMagic {
-		return 0, ErrCacheFile
-	}
-	body, sum := data[:len(data)-4], binary.BigEndian.Uint32(data[len(data)-4:])
-	if crc32.ChecksumIEEE(body) != sum {
-		return 0, fmt.Errorf("%w: checksum mismatch", ErrCacheFile)
-	}
-	p := &reader{b: body[len(persistMagic)+8:]}
-	ecs := p.field()
-	s := r.set.Load()
-	if p.err != nil {
-		return 0, ErrCacheFile
-	}
-	if !bytes.Equal(ecs, s.netID()) {
-		return 0, nil // answers for another network, or from other servers
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return 0, err
 	}
 	now := r.now()
-	type item struct {
-		key string
-		e   *entry
+	pos, neg := r.cache.counts()
+	_, err := readCache(f, s, func(key, msg, ede []byte, stored time.Time) {
+		e, ok := restore(string(key), bytes.Clone(msg), bytes.Clone(ede), stored, s)
+		if !ok || stored.After(now.Add(time.Minute)) || !now.Before(e.expire.Add(s.ServeStale)) {
+			return
+		}
+		if k := string(key); r.cache.get(k) == nil {
+			r.cache.set(k, e, s.gen)
+		}
+	})
+	// counted in the cache: it may have room for fewer than the file has
+	pos2, neg2 := r.cache.counts()
+	return max(pos2+neg2-pos-neg, 0), err
+}
+
+// readCache reads a cache file and calls each (if any) for every entry in
+// it; what each is given is valid only until it returns. It reports whether
+// the answers are for the network, and from the servers, of s.
+func readCache(rd io.Reader, s *Settings, each func(key, msg, ede []byte, stored time.Time)) (ours bool, err error) {
+	p := &reader{r: bufio.NewReaderSize(rd, 1<<16)}
+	magic := string(p.take(0, len(persistMagic)))
+	if p.err == nil && magic != persistMagic && magic != persistMagic1 {
+		return false, ErrCacheFile
 	}
-	var items []item
+	p.u64() // when it was saved
+	ours = bytes.Equal(p.field(0), s.netID(magic))
 	for {
 		tag := p.byte()
-		if p.err != nil {
-			return 0, ErrCacheFile
-		}
-		if tag == 0 {
+		if p.err == nil && tag == 0 {
 			break
 		}
-		key, msg, ede := string(p.field()), bytes.Clone(p.field()), bytes.Clone(p.field())
+		key, msg, ede := p.field(0), p.field(1), p.field(2)
 		stored := time.Unix(0, int64(p.u64()))
-		if p.err != nil || tag != 1 {
-			return 0, ErrCacheFile
+		if p.err != nil {
+			return false, p.err
 		}
-		e, ok := restore(key, msg, ede, stored, s)
-		if !ok || stored.After(now.Add(time.Minute)) || !now.Before(e.expire.Add(s.ServeStale)) {
-			continue
+		if tag != 1 {
+			return false, ErrCacheFile
 		}
-		items = append(items, item{key, e})
-	}
-	if len(p.b) != 0 {
-		return 0, ErrCacheFile
-	}
-	n := 0
-	for _, it := range items {
-		if r.cache.get(it.key) == nil {
-			r.cache.set(it.key, it.e)
-			n++
+		if each != nil {
+			each(key, msg, ede, stored)
 		}
 	}
-	return n, nil
+	sum := p.crc
+	if want := p.take(0, 4); p.err != nil {
+		return false, p.err
+	} else if binary.BigEndian.Uint32(want) != sum {
+		return false, fmt.Errorf("%w: checksum mismatch", ErrCacheFile)
+	}
+	if _, err := p.r.ReadByte(); err != io.EOF {
+		return false, ErrCacheFile
+	}
+	return ours, nil
 }
 
 // restore rebuilds an entry from its saved response, checking it as a new
@@ -203,49 +223,56 @@ func restore(key string, msg, ede []byte, stored time.Time, s *Settings) (*entry
 	if err != nil || !e.cacheable || e.failure {
 		return nil, false
 	}
-	if e.signed && !e.negative { // as fetch does
-		e.ttl = clampSigned(e.ttl, s)
-	} else {
-		e.ttl = clampTTL(e.ttl, e.negative, false, s)
-	}
+	e.limit(s)
 	e.ede, e.stored = ede, stored
 	e.expire = stored.Add(time.Duration(e.ttl) * time.Second)
-	return e, e.ttl > 0
+	return e, e.cacheable
 }
 
-// reader reads the fields of a cache file; the first error sticks.
+// reader reads the fields of a cache file and sums them up; the first
+// error sticks.
 type reader struct {
-	b   []byte
+	r   *bufio.Reader
+	crc uint32
+	buf [4][]byte // reused: what take returns holds until its next use
 	err error
 }
 
-func (p *reader) take(n int) []byte {
-	if p.err != nil || n > len(p.b) {
-		p.err = ErrCacheFile
+func (p *reader) take(buf, n int) []byte {
+	if p.err != nil {
 		return nil
 	}
-	out := p.b[:n]
-	p.b = p.b[n:]
+	if cap(p.buf[buf]) < n {
+		p.buf[buf] = make([]byte, max(n, 512))
+	}
+	out := p.buf[buf][:n]
+	if _, err := io.ReadFull(p.r, out); err != nil {
+		if p.err = err; err == io.EOF || err == io.ErrUnexpectedEOF {
+			p.err = ErrCacheFile // cut short
+		}
+		return nil
+	}
+	p.crc = crc32.Update(p.crc, crc32.IEEETable, out)
 	return out
 }
 
 func (p *reader) byte() byte {
-	if b := p.take(1); b != nil {
+	if b := p.take(3, 1); b != nil {
 		return b[0]
 	}
 	return 0
 }
 
 func (p *reader) u64() uint64 {
-	if b := p.take(8); b != nil {
+	if b := p.take(3, 8); b != nil {
 		return binary.BigEndian.Uint64(b)
 	}
 	return 0
 }
 
-func (p *reader) field() []byte {
-	if b := p.take(2); b != nil {
-		return p.take(int(binary.BigEndian.Uint16(b)))
+func (p *reader) field(buf int) []byte {
+	if b := p.take(3, 2); b != nil {
+		return p.take(buf, int(binary.BigEndian.Uint16(b)))
 	}
 	return nil
 }

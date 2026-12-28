@@ -12,11 +12,11 @@ func TestFlightReleasesKeyAfterPanic(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer func() { recover() }()
-		g.do("k", func() (*entry, error) { close(started); <-release; panic("boom") })
+		g.do(flight{key: "k"}, func() (*entry, error) { close(started); <-release; panic("boom") })
 	}()
 	<-started
 	waiter := make(chan error, 1)
-	go func() { _, err := g.do("k", func() (*entry, error) { return nil, nil }); waiter <- err }()
+	go func() { _, err := g.do(flight{key: "k"}, func() (*entry, error) { return nil, nil }); waiter <- err }()
 	time.Sleep(50 * time.Millisecond)
 	close(release)
 	select {
@@ -28,7 +28,7 @@ func TestFlightReleasesKeyAfterPanic(t *testing.T) {
 		t.Fatal("waiter stuck after the leader panicked")
 	}
 	done := make(chan struct{})
-	go func() { g.do("k", func() (*entry, error) { return &entry{}, nil }); close(done) }()
+	go func() { g.do(flight{key: "k"}, func() (*entry, error) { return &entry{}, nil }); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(2 * time.Second):

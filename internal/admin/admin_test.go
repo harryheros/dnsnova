@@ -43,6 +43,7 @@ type fake struct {
 	snap          *config.Snapshot
 	failApply     error
 	cleared       int
+	clearErr      error
 	qlog          *insight.QueryLog
 	archive       *insight.Archive
 	nod           *insight.NOD
@@ -75,10 +76,15 @@ func (f *fake) Guide() GuideInfo { return GuideInfo{} }
 func (f *fake) Upstreams() []Upstream {
 	return []Upstream{{Address: "udp://192.0.2.53", Role: "primary", Healthy: true}}
 }
-func (f *fake) Certificate() tlsmgr.Status                    { return tlsmgr.Status{Mode: "none"} }
-func (f *fake) Events(int) []events.Event                     { return nil }
-func (f *fake) Cache() (int, int)                             { return 3, 1 }
-func (f *fake) ClearCache()                                   { f.mu.Lock(); f.cleared++; f.mu.Unlock() }
+func (f *fake) Certificate() tlsmgr.Status { return tlsmgr.Status{Mode: "none"} }
+func (f *fake) Events(int) []events.Event  { return nil }
+func (f *fake) Cache() (int, int)          { return 3, 1 }
+func (f *fake) ClearCache() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cleared++
+	return f.clearErr
+}
 func (f *fake) Listeners() map[string][]string                { return map[string][]string{"udp": {"127.0.0.1:53"}} }
 func (f *fake) ConfigHistory() ([]config.HistoryEntry, error) { return f.store.History() }
 func (f *fake) ClearConfigHistory() (int, error)              { return f.store.ClearHistory() }
@@ -362,7 +368,13 @@ func TestSetupLoginAndLockout(t *testing.T) {
 	e.csrf = csrf
 	if r := e.do(e.c, "POST", "/api/v1/cache/clear", nil); r.code != 204 || e.b.cleared != 1 {
 		t.Fatalf("clear cache: %d", r.code)
+	} // cleared, but a copy is left on disk: said so
+	e.b.clearErr = errors.New("the cache is cleared, but its saved copy could not be removed")
+	if r := e.do(e.c, "POST", "/api/v1/cache/clear", nil); r.code != 500 || !strings.Contains(fmt.Sprint(r), "saved copy") {
+		t.Fatalf("a copy left on disk: %+v", r)
 	}
+	e.b.clearErr = nil
+
 	if r := e.do(e.c, "POST", "/api/v1/logout", nil); r.code != 204 {
 		t.Fatalf("logout: %d", r.code)
 	}

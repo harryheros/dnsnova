@@ -110,8 +110,8 @@ func (tr *tracer) retell(result string) {
 // Trace resolves name (wire format) and type from scratch and records how.
 // With WithSubnet, name servers are asked for that network.
 func (r *Recursor) Trace(ctx context.Context, name string, qtype uint16) *TraceResult {
+	t := newTask(r.epoch.Load())
 	cfg := r.cfg.Load()
-	t := newTask()
 	t.budget = 2 * maxQueriesPerTask // nothing comes from the cache
 	t.trace = &tracer{start: time.Now()}
 	t.fresh = true

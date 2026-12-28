@@ -42,7 +42,7 @@ type Exchanger interface {
 	Exchange(ctx context.Context, msg []byte) ([]byte, error)
 }
 
-// Settings can be replaced at run time with SetSettings.
+// Settings can be replaced at run time with Apply.
 type Settings struct {
 	CacheSize           int
 	MinTTL              uint32
@@ -63,6 +63,10 @@ type Settings struct {
 	CheckZone string
 	// Local answers names from local.records (see NewLocalNames).
 	Local *LocalNames
+	// Source says who answers and how answers are checked: the upstreams, or
+	// the recursion with what it trusts. Changing it clears the cache, whose
+	// answers another source gave.
+	Source string
 	// ECS is an EDNS Client Subnet option (dnsmsg.ClientSubnet) added to
 	// every upstream query: one fixed network, the same for all clients,
 	// so the cache holds one view. Changing it clears the cache.
@@ -87,6 +91,11 @@ type Settings struct {
 	// answers depend on where they are asked from (private locality, see
 	// package locality). Nil: off.
 	Locality *locality.Mapper
+
+	// Set by Apply. ups: who is asked; gen: which contents of the cache
+	// lookups under these settings may add to (see cache.gen).
+	ups Exchanger
+	gen uint64
 }
 
 var (
@@ -96,53 +105,61 @@ var (
 
 // Resolver is safe for concurrent use.
 type Resolver struct {
+	// set is read once per query, which keeps to what it read until it is
+	// answered: the settings, who is asked, and which contents of the cache
+	// the answer belongs in never come from two configurations.
 	set     atomic.Pointer[Settings]
+	setMu   sync.Mutex // one change at a time (Apply, ClearCache)
 	local   atomic.Pointer[LocalNames]
 	filter  atomic.Pointer[filter.Set]
 	cookies atomic.Pointer[cookie.Jar]
-	ups     atomic.Pointer[upHolder]
 	sem     atomic.Pointer[chan struct{}]
 	cache   *cache
-	// netMu orders a change of the client subnet against lookups: each
-	// lookup holds it for reading from start to cache write, and a change
-	// waits for them, so an answer for the old network cannot reach the
-	// cache after it has been cleared.
-	netMu sync.RWMutex
-	sf    flightGroup
-	zones zoneLimiter
-	stats *stats.Stats
-	now   func() time.Time
+	sf      flightGroup
+	zones   zoneLimiter
+	stats   *stats.Stats
+	now     func() time.Time
 }
-
-type upHolder struct{ x Exchanger }
 
 // New returns a resolver.
 func New(s Settings, ups Exchanger, st *stats.Stats) *Resolver {
 	r := &Resolver{cache: newCache(s.CacheSize), stats: st, now: time.Now}
-	r.SetSettings(s)
-	r.SetUpstreams(ups)
+	r.Apply(s, ups)
 	return r
 }
 
-// SetSettings applies new settings; cached answers are kept.
-func (r *Resolver) SetSettings(s Settings) {
+// Apply switches to new settings, and to asking x, in one step. Cached
+// answers are kept if these settings could have given them: those from
+// another source, for another network or for the views of other exits go,
+// and so do those kept for longer than cache.min_ttl, max_ttl and
+// max_negative_ttl now allow.
+//
+// Lookups under way are not waited for: their clients are answered, and
+// nothing they find is kept if anything had to go (cache.gen).
+func (r *Resolver) Apply(s Settings, x Exchanger) {
+	r.setMu.Lock()
+	defer r.setMu.Unlock()
 	old := r.set.Load()
-	network := old != nil && (!bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets))
-	views := old != nil && old.Locality.Signature() != s.Locality.Signature()
-	if network || views {
-		// Waits for lookups under the old settings (each holds netMu), so
-		// that none keeps an answer for the old network, or answers for the
-		// views of other exits, after this.
-		r.netMu.Lock()
-		r.set.Store(&s)
-		if network {
-			r.cache.clear() // answers for another network, or from other servers
-		} else {
-			r.cache.dropVariants() // kept per view: of other exits (or locality is off)
+	s.ups, s.gen = x, 0
+	var drop func(*entry) bool
+	if old != nil {
+		s.gen = old.gen
+		views := old.Locality.Signature() != s.Locality.Signature()
+		limits := old.MinTTL != s.MinTTL || old.MaxTTL != s.MaxTTL || old.MaxNegTTL != s.MaxNegTTL
+		switch {
+		case old.Source != s.Source || !bytes.Equal(old.ECS, s.ECS) || old.Forward.spec() != s.Forward.spec() || !samePolicy(old.ClientSubnets, s.ClientSubnets):
+			drop = func(*entry) bool { return true }
+		case views || limits:
+			drop = func(e *entry) bool { return views && e.views != nil || limits && e.outlives(&s) }
 		}
-		r.netMu.Unlock()
-	} else {
-		r.set.Store(&s)
+	}
+	if drop != nil {
+		s.gen++
+		r.cache.gen.Store(s.gen) // from here on, no lookup under the old settings adds anything
+	}
+	r.set.Store(&s)
+	if drop != nil {
+		r.cache.drop(drop)
 	}
 	r.cache.setSize(s.CacheSize)
 	r.local.Store(s.Local)
@@ -171,11 +188,16 @@ func (r *Resolver) SetFilter(f *filter.Set) { r.filter.Store(f) }
 // query's COOKIE option is then ignored, as by a server without them.
 func (r *Resolver) SetCookies(jar *cookie.Jar) { r.cookies.Store(jar) }
 
-// SetUpstreams replaces the upstream group.
-func (r *Resolver) SetUpstreams(x Exchanger) { r.ups.Store(&upHolder{x}) }
-
-// ClearCache drops every cached answer.
-func (r *Resolver) ClearCache() { r.cache.clear() }
+// ClearCache drops every cached answer, and those of lookups under way.
+func (r *Resolver) ClearCache() {
+	r.setMu.Lock()
+	defer r.setMu.Unlock()
+	s := *r.set.Load()
+	s.gen++
+	r.cache.gen.Store(s.gen)
+	r.set.Store(&s)
+	r.cache.drop(func(*entry) bool { return true })
+}
 
 // CacheCounts returns the number of positive and negative cache entries.
 func (r *Resolver) CacheCounts() (positive, negative int) { return r.cache.counts() }
@@ -322,7 +344,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	ev := e.variant(view) // nil: none for this view yet (asked below)
 	if ev != nil && now.Before(e.expire) {
 		if s.Prefetch && e.ttl >= 10 && e.expire.Sub(now) < time.Duration(e.ttl)*time.Second/10 {
-			r.refreshAsync(ekey, q, e, now, view, f.cn)
+			r.refreshAsync(s, ekey, q, e, now, view, f.cn)
 		}
 		f.scope = ev.scope
 		if blocked, byGroup := f.cnameBlocked(ev); blocked {
@@ -354,7 +376,7 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 		return f.done(res, append(slices.Clip(ev.ede), m.EDE(m.EDEStaleAnswer, "")...))
 	}
 	if stale && (now.Sub(e.expire) <= staleAtOnce || now.UnixNano() < e.nextRefresh.Load()) {
-		r.refreshAsync(ekey, q, e, now, view, f.cn)
+		r.refreshAsync(s, ekey, q, e, now, view, f.cn)
 		return giveStale(r.stats.LatencyCache), true
 	}
 
@@ -363,8 +385,8 @@ func (r *Resolver) resolve(req []byte, o Opts, mayFetch bool) (Result, bool) {
 	}
 	var fresh *entry
 	if !stale {
-		fresh, err = r.sf.do(flightKey(key, s, view, f.cn), func() (*entry, error) { return r.fetch(q, view, f.cn) })
-	} else if fresh, err = r.fetchWithin(staleWait, flightKey(key, s, view, f.cn), q, view, f.cn); err != nil || fresh.failure {
+		fresh, err = r.sf.do(flightKey(key, s, view, f.cn), func() (*entry, error) { return r.fetch(s, q, view, f.cn) })
+	} else if fresh, err = r.fetchWithin(staleWait, flightKey(key, s, view, f.cn), s, q, view, f.cn); err != nil || fresh.failure {
 		e.nextRefresh.Store(now.Add(staleRetry).UnixNano())
 		return giveStale(r.stats.LatencyUpstream), true
 	}
@@ -402,14 +424,14 @@ var errLate = errors.New("no fresh answer in time")
 
 // fetchWithin is fetch (or joins the one under key), waited for no longer
 // than d. One that takes longer goes on, and what it finds is cached.
-func (r *Resolver) fetchWithin(d time.Duration, key string, q *m.Query, view int, cn *clientNet) (*entry, error) {
+func (r *Resolver) fetchWithin(d time.Duration, key flight, s *Settings, q *m.Query, view int, cn *clientNet) (*entry, error) {
 	type result struct {
 		e   *entry
 		err error
 	}
 	ch := make(chan result, 1)
 	go func() {
-		e, err := r.sf.do(key, func() (*entry, error) { return r.fetch(q, view, cn) })
+		e, err := r.sf.do(key, func() (*entry, error) { return r.fetch(s, q, view, cn) })
 		ch <- result{e, err}
 	}()
 	t := time.NewTimer(d)
@@ -438,15 +460,16 @@ func (f *finisher) report(e *entry, cc string) {
 
 // flightKey: lookups for clients of different views do not share one
 // flight, since each needs its own view's answer (the recursion shares
-// the questions sent); nor do those for clients of different networks.
-func flightKey(key string, s *Settings, view int, cn *clientNet) string {
+// the questions sent); nor do those for clients of different networks, nor
+// those from before and after a change that dropped answers.
+func flightKey(key string, s *Settings, view int, cn *clientNet) flight {
 	if cn != nil {
 		key += cn.flight()
 	}
-	if s.Locality == nil {
-		return key
+	if s.Locality != nil {
+		key += string([]byte{0xff, byte(view)})
 	}
-	return key + string([]byte{0xff, byte(view)})
+	return flight{s.gen, key}
 }
 
 // finisher prepares every response the same way, whatever produced it.
@@ -568,23 +591,19 @@ func (f finisher) done(res Result, ede []byte) Result {
 
 // refreshAsync fetches a fresh copy in the background, at most once per 5s
 // per entry; concurrent refreshes of a key share one upstream query.
-func (r *Resolver) refreshAsync(key string, q *m.Query, e *entry, now time.Time, view int, cn *clientNet) {
+func (r *Resolver) refreshAsync(s *Settings, key string, q *m.Query, e *entry, now time.Time, view int, cn *clientNet) {
 	next := e.nextRefresh.Load()
 	if now.UnixNano() < next || !e.nextRefresh.CompareAndSwap(next, now.Add(5*time.Second).UnixNano()) {
 		return
 	}
 	r.stats.Refreshes.Add(1)
-	s := r.set.Load()
-	go r.sf.do(flightKey(key, s, view, cn), func() (*entry, error) { return r.fetch(q, view, cn) })
+	go r.sf.do(flightKey(key, s, view, cn), func() (*entry, error) { return r.fetch(s, q, view, cn) })
 }
 
-// fetch asks the upstreams (or the recursion) for q, for a client in view
-// (private locality; 0 when off) and of network cn (each client's own
-// network sent; nil when off).
-func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
-	r.netMu.RLock()
-	defer r.netMu.RUnlock()
-	s := r.set.Load() // one snapshot for the whole lookup
+// fetch asks the upstreams (or the recursion) for q under the settings the
+// query came in with, for a client in view (private locality; 0 when off)
+// and of network cn (each client's own network sent; nil when off).
+func (r *Resolver) fetch(s *Settings, q *m.Query, view int, cn *clientNet) (*entry, error) {
 	if semp := r.sem.Load(); semp != nil {
 		sem := *semp
 		select {
@@ -603,10 +622,8 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
 	defer cancel()
 	var e *entry
-	x, ecs := r.ups.Load().x, s.ECS
-	if s.ClientSubnets == nil {
-		cn = nil // turned off meanwhile
-	} else if cn != nil {
+	x, ecs := s.ups, s.ECS
+	if cn != nil {
 		ecs = cn.option()
 	}
 	fwd := s.Forward.match(q.Name)
@@ -640,12 +657,7 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 	}
 	e.stored = r.now()
 	if e.cacheable {
-		if e.signed && !e.negative && !e.failure {
-			e.ttl = clampSigned(e.ttl, s)
-		} else {
-			e.ttl = clampTTL(e.ttl, e.negative, e.failure, s)
-		}
-		e.cacheable = e.ttl > 0
+		e.limit(s)
 	}
 	e.expire = e.stored.Add(time.Duration(e.ttl) * time.Second)
 	switch {
@@ -673,29 +685,44 @@ func (r *Resolver) fetch(q *m.Query, view int, cn *clientNet) (*entry, error) {
 		}
 		e.scope = scope
 		if e.cacheable {
-			key = r.cache.slotFor(key, cn, scope, e.expire)
+			key = r.cache.slotFor(key, cn, scope, e.expire, s.gen)
 		}
 	}
 	if e.cacheable {
-		r.cache.set(key, e)
+		r.cache.set(key, e, s.gen)
 	}
 	return e, nil
 }
 
-func clampTTL(t uint32, negative, failure bool, s *Settings) uint32 {
-	if failure {
-		return t // FailTTL: short by design, not subject to min_ttl
-	}
-	if negative {
-		return min(t, s.MaxNegTTL)
-	}
-	return min(max(t, s.MinTTL), s.MaxTTL)
+// limit sets how long e may be cached: as long as its records say, within
+// the limits of s. With 0 it is not cached.
+func (e *entry) limit(s *Settings) {
+	e.raw = e.ttl
+	e.ttl = e.within(s)
+	e.cacheable = e.ttl > 0
 }
 
-// clampSigned: answers with DNSSEC signatures keep their own TTLs (up to
-// max_ttl); min_ttl does not stretch them.
-func clampSigned(t uint32, s *Settings) uint32 {
-	return min(t, s.MaxTTL)
+// within is how long s lets e be cached. min_ttl does not stretch answers
+// with DNSSEC signatures, whose TTLs say how long those are of use.
+func (e *entry) within(s *Settings) uint32 {
+	switch {
+	case e.failure:
+		return e.raw // FailTTL: short by design, not subject to min_ttl
+	case e.negative:
+		return min(e.raw, s.MaxNegTTL)
+	case e.signed:
+		return min(e.raw, s.MaxTTL)
+	}
+	return min(max(e.raw, s.MinTTL), s.MaxTTL)
+}
+
+// outlives reports whether e, cached under other limits, is kept for
+// longer than s lets it be.
+func (e *entry) outlives(s *Settings) bool {
+	if e.scopes != nil {
+		return false // an index, not an answer
+	}
+	return e.within(s) < e.ttl || slices.ContainsFunc(e.views, func(v *entry) bool { return v != nil && v != e && v.outlives(s) })
 }
 
 // build turns a cached entry into the response for one particular query.

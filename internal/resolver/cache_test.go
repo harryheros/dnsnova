@@ -29,9 +29,9 @@ func TestEvictionKeepsUsedAnswers(t *testing.T) {
 	// a refresh keeps the mark
 	c := newCache(256)
 	e := &entry{expire: now.Add(time.Minute)}
-	c.set("k", e)
+	c.set("k", e, 0)
 	c.get("k").touch()
-	c.set("k", &entry{expire: now.Add(2 * time.Minute)})
+	c.set("k", &entry{expire: now.Add(2 * time.Minute)}, 0)
 	if !c.get("k").used.Load() {
 		t.Fatal("refresh lost the mark")
 	}

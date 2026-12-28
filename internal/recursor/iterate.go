@@ -30,10 +30,10 @@ type response struct {
 
 // ---- delegations ----
 
-func (r *Recursor) storeDeleg(d *delegation, ttl uint32) {
+func (r *Recursor) storeDeleg(epoch uint64, d *delegation, ttl uint32) {
 	ttl = min(max(ttl, 5), 86400)
 	d.kept = time.Duration(ttl) * time.Second
-	r.delegs.set(d.zone, d, r.now().Add(time.Duration(ttl)*time.Second))
+	r.delegs.setFor(epoch, d.zone, d, r.now().Add(time.Duration(ttl)*time.Second))
 }
 
 // rootDeleg returns the root servers, priming them first (RFC 8109).
@@ -43,16 +43,16 @@ func (r *Recursor) rootDeleg(ctx context.Context, t *task) *delegation {
 	}
 	cfg := r.cfg.Load()
 	hints := &delegation{zone: "", ns: []nsHost{{addrs: cfg.RootHints}}}
-	v, _ := r.fl.do(ctx, t.who(), "prime", func() (any, error) {
+	v, _ := r.fl.do(ctx, t.who(), t.epoch, "prime", func() (any, error) {
 		msg, err := r.query(ctx, t, hints, "", m.TypeNS, false)
 		if err == nil && msg.rcode == m.RcodeNoError {
 			if d, ttl := delegFrom(msg.answer, msg.additional, ""); d != nil &&
 				slices.ContainsFunc(d.ns, func(h nsHost) bool { return len(h.addrs) > 0 }) {
-				r.storeDeleg(d, ttl)
+				r.storeDeleg(t.epoch, d, ttl)
 				return d, nil
 			}
 		}
-		r.storeDeleg(hints, 60)
+		r.storeDeleg(t.epoch, hints, 60)
 		return hints, nil
 	})
 	if d, ok := v.(*delegation); ok {
@@ -160,7 +160,7 @@ func (r *Recursor) iterate(ctx context.Context, t *task, qname string, qtype uin
 	case r.forkable(t): // a client's own chain, which may fork
 		fkey += "\x02"
 	}
-	v, err := r.fl.do(ctx, t.who(), fkey, func() (any, error) { return r.iterateOnce(ctx, t, qname, qtype) })
+	v, err := r.fl.do(ctx, t.who(), t.epoch, fkey, func() (any, error) { return r.iterateOnce(ctx, t, qname, qtype) })
 	if err != nil {
 		return nil, err
 	}
@@ -233,15 +233,15 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 			if v := r.storeView(t, d.zone); v >= 0 {
 				// learned through an exit, or below a zone whose answers
 				// vary: kept for this view only
-				r.vdelegs.set(vkey(child.zone, v), child, r.now().Add(time.Duration(min(max(ttl, 5), 86400))*time.Second))
+				r.vdelegs.setFor(t.epoch, vkey(child.zone, v), child, r.now().Add(time.Duration(min(max(ttl, 5), 86400))*time.Second))
 			} else if v == -1 && (!t.private || msg.scope == 0) {
 				// (a referral made for one client's network is that
 				// lookup's alone)
-				r.storeDeleg(child, ttl)
+				r.storeDeleg(t.epoch, child, ttl)
 			}
-			r.storeReferralDS(msg, child.zone, d.zone)
+			r.storeReferralDS(t.epoch, msg, child.zone, d.zone)
 			if tripped && !t.fresh {
-				r.noteFullNames(d.zone)
+				r.noteFullNames(t.epoch, d.zone)
 			}
 			tripped, denied = false, false
 			d, known = child, child.zone
@@ -258,7 +258,7 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 			case msg.rcode == m.RcodeNoError && !hasAlias(msg, sendName):
 				known = sendName // no zone cut here; one label further
 				if !t.fresh {
-					r.noteNoCut(sendName, d.zone, msg)
+					r.noteNoCut(t.epoch, sendName, d.zone, msg)
 				}
 			default:
 				minimize = false
@@ -269,7 +269,7 @@ func (r *Recursor) iterateOnce(ctx context.Context, t *task, qname string, qtype
 			continue
 		}
 		if tripped && (!denied || msg.rcode != m.RcodeNXDomain) && !t.fresh {
-			r.noteFullNames(d.zone)
+			r.noteFullNames(t.epoch, d.zone)
 		}
 		return &response{msg: msg, zone: d.zone}, nil
 	}
@@ -320,7 +320,7 @@ func referral(msg *message, zone, qname string) (*delegation, uint32) {
 
 // storeReferralDS keeps the DS records (or the proof there are none) that
 // came with a referral, saving a query when the child is validated.
-func (r *Recursor) storeReferralDS(msg *message, child, zone string) {
+func (r *Recursor) storeReferralDS(epoch uint64, msg *message, child, zone string) {
 	if !r.cfg.Load().DNSSEC {
 		return
 	}
@@ -329,7 +329,7 @@ func (r *Recursor) storeReferralDS(msg *message, child, zone string) {
 	for _, s := range sets {
 		if s.name == child && s.typ == typeDS && len(s.sigs) > 0 {
 			cs := &cachedSet{set: s, zone: zone, orig: s.ttl}
-			r.sets.set(tkey(child, typeDS), cs, now.Add(time.Duration(min(s.ttl, 86400))*time.Second))
+			r.sets.setFor(epoch, tkey(child, typeDS), cs, now.Add(time.Duration(min(s.ttl, 86400))*time.Second))
 			return
 		}
 	}
@@ -343,7 +343,7 @@ func (r *Recursor) storeReferralDS(msg *message, child, zone string) {
 	}
 	if len(proof) > 0 {
 		ne := &negEntry{rcode: m.RcodeNoError, proof: proof, zone: zone, orig: ttl}
-		r.negs.set(tkey(child, typeDS), ne, now.Add(time.Duration(ttl)*time.Second))
+		r.negs.setFor(epoch, tkey(child, typeDS), ne, now.Add(time.Duration(ttl)*time.Second))
 	}
 }
 

@@ -195,7 +195,7 @@ func (c *cache) lookup(key string, cn *clientNet, now time.Time, serveStale time
 
 // slotFor returns the key an answer fetched for the client is kept under,
 // given its scope, and notes a scope in the name's index.
-func (c *cache) slotFor(key string, cn *clientNet, scope int, expire time.Time) string {
+func (c *cache) slotFor(key string, cn *clientNet, scope int, expire time.Time, gen uint64) string {
 	switch {
 	case !cn.p.IsValid():
 		return zeroKey(key)
@@ -203,7 +203,7 @@ func (c *cache) slotFor(key string, cn *clientNet, scope int, expire time.Time) 
 		return key
 	}
 	p := netip.PrefixFrom(cn.p.Addr(), scope).Masked()
-	c.addScope(key, scope, p.Addr().Is6(), expire)
+	c.addScope(key, scope, p.Addr().Is6(), expire, gen)
 	return scopedKey(key, p)
 }
 
@@ -211,7 +211,7 @@ func (c *cache) slotFor(key string, cn *clientNet, scope int, expire time.Time) 
 // are not changed once stored: a new index replaces the old one, living
 // as long as the longest-lived answer it leads to. (Two at once may lose a
 // scope: its answers are then not found, and asked again.)
-func (c *cache) addScope(key string, bits int, v6 bool, expire time.Time) {
+func (c *cache) addScope(key string, bits int, v6 bool, expire time.Time, gen uint64) {
 	ik := indexKey(key)
 	n := &entry{scopes: new([2]uint64), expire: expire, cacheable: true}
 	if old := c.get(ik); old != nil && old.scopes != nil {
@@ -225,5 +225,5 @@ func (c *cache) addScope(key string, bits int, v6 bool, expire time.Time) {
 		i = 1
 	}
 	n.scopes[i] |= 1 << (bits - 1)
-	c.set(ik, n)
+	c.set(ik, n, gen)
 }

@@ -20,6 +20,10 @@ func settings() Settings {
 	}
 }
 
+// SetSettings changes the settings alone, and SetUpstreams who is asked.
+func (r *Resolver) SetSettings(s Settings)   { r.Apply(s, r.set.Load().ups) }
+func (r *Resolver) SetUpstreams(x Exchanger) { r.Apply(*r.set.Load(), x) }
+
 type clock struct {
 	mu sync.Mutex
 	t  time.Time

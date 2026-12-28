@@ -181,7 +181,7 @@ type locState struct {
 	zones   zoneTable
 
 	mu   sync.Mutex
-	runs map[string]*forkRun
+	runs map[flightKey]*forkRun
 	rr   atomic.Uint32 // the next exit to probe through
 
 	Forks, ForksLimited, Probes atomic.Int64
@@ -212,11 +212,11 @@ func sameExits(a, b []locality.Exit) bool {
 // answers and delegations are forgotten); the zones learned are kept.
 //
 // Other exits (or none) take over only once the clients' lookups under the
-// old ones are done (each holds netMu, as for a change of the client
-// subnet): a lookup that saw both would take its client's view number to
-// the other exits, where it names another exit or none (and a fork has
-// fewer views). What outlives a lookup, its fork's other views and probes,
-// runs on with the old exits and keeps nothing for the new ones (gen).
+// old ones are done (each holds netMu): a lookup that saw both would take
+// its client's view number to the other exits, where it names another exit
+// or none (and a fork has fewer views). What outlives a lookup, its fork's
+// other views and probes, runs on with the old exits and keeps nothing for
+// the new ones (gen).
 func (r *Recursor) setLocality(c *LocalityConfig) {
 	old := r.loc.Load()
 	if c == nil || len(c.Exits) == 0 {
@@ -228,7 +228,7 @@ func (r *Recursor) setLocality(c *LocalityConfig) {
 	}
 	lc := old
 	if old == nil || !sameExits(exitConfigs(old), c.Exits) {
-		lc = &locState{gen: r.locGen.Add(1), layout: locality.Layout(c.Exits), runs: map[string]*forkRun{}}
+		lc = &locState{gen: r.locGen.Add(1), layout: locality.Layout(c.Exits), runs: map[flightKey]*forkRun{}}
 		for i, x := range c.Exits {
 			e := &exitPath{view: i + 1, name: x.Name, ex: x, infra: newInfra()}
 			if x.IsHint() {
@@ -633,7 +633,7 @@ func (r *Recursor) maybeProbe(lc *locState, d *delegation, name string, qtype ui
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		t := newTask()
+		t := newTask(r.epoch.Load())
 		t.depth = 1 // what it looks up on the way is never a client's chain
 		pm, err := r.queryVia(ctx, t, d, name, qtype, minimized, ex)
 		if err != nil {
@@ -738,6 +738,7 @@ func (le *locEntry) frag(view int) *frag {
 
 // forkRun is a fork in progress.
 type forkRun struct {
+	key    flightKey
 	start  time.Time
 	zone   string // the marked zone reached
 	frags  []*frag
@@ -822,7 +823,7 @@ func (r *Recursor) fork(ctx context.Context, t *task, ans *answer, name string, 
 	if t.trace != nil {
 		return r.traceFork(ctx, t, lc, ans, name, qtype, validate)
 	}
-	run := r.startFork(lc, name, qtype, validate, zone)
+	run := r.startFork(lc, t.epoch, name, qtype, validate, zone)
 	v := t.clientView
 	if v > 0 && run.active[v] {
 		timer := time.NewTimer(max(time.Until(run.start.Add(time.Duration(lc.timeout.Load()))), 0))
@@ -862,8 +863,8 @@ func (r *Recursor) fork(ctx context.Context, t *task, ans *answer, name string, 
 }
 
 // startFork starts the lookups of a fork, or returns the one in progress.
-func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate bool, zone string) *forkRun {
-	key := tkey(name, qtype)
+func (r *Recursor) startFork(lc *locState, epoch uint64, name string, qtype uint16, validate bool, zone string) *forkRun {
+	key := flightKey{epoch, tkey(name, qtype)}
 	lc.mu.Lock()
 	if run := lc.runs[key]; run != nil {
 		lc.mu.Unlock()
@@ -871,7 +872,7 @@ func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate b
 	}
 	n := len(lc.exits) + 1
 	now := r.now()
-	run := &forkRun{start: time.Now(), zone: zone, frags: make([]*frag, n), errs: make([]error, n),
+	run := &forkRun{key: key, start: time.Now(), zone: zone, frags: make([]*frag, n), errs: make([]error, n),
 		active: make([]bool, n), done: make([]chan struct{}, n)}
 	all := lc.fanout.take(now)
 	if all {
@@ -903,7 +904,7 @@ func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate b
 			defer close(run.done[v])
 			ctx, cancel := context.WithTimeout(context.Background(), forkDeadline)
 			defer cancel()
-			tv := newTask()
+			tv := newTask(run.key.epoch)
 			tv.view, tv.gen = v, lc.gen
 			a, err := r.resolve(ctx, tv, name, qtype, validate)
 			if err != nil {
@@ -915,7 +916,7 @@ func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate b
 	}
 	go func() {
 		wg.Wait()
-		r.keepFork(lc, key, run)
+		r.keepFork(lc, run)
 		lc.mu.Lock()
 		delete(lc.runs, key)
 		lc.mu.Unlock()
@@ -925,7 +926,7 @@ func (r *Recursor) startFork(lc *locState, name string, qtype uint16, validate b
 
 // keepFork keeps a finished fork's answers until the first expires, and
 // learns from them whether the zone still varies.
-func (r *Recursor) keepFork(lc *locState, key string, run *forkRun) {
+func (r *Recursor) keepFork(lc *locState, run *forkRun) {
 	if run.frags[0] == nil {
 		return // the server's own lookup failed: nothing for its clients
 	}
@@ -954,7 +955,7 @@ func (r *Recursor) keepFork(lc *locState, key string, run *forkRun) {
 				le.frags[v] = f.clamp(exp)
 			}
 		}
-		r.lsets.set(key, le, exp)
+		r.lsets.setFor(run.key.epoch, run.key.what, le, exp)
 	}
 	// still varying? compared as a probe would be
 	here := chainPrefixes(run.frags[0])

@@ -46,7 +46,7 @@ func TestNegativeCacheCappedBySignatureExpiry(t *testing.T) {
 		r.keys.set(zone, &keyEntry{sec: secSecure, keys: f.keys(t, "example.com.")}, now.Add(time.Hour))
 		ne := &negEntry{rcode: m.RcodeNXDomain, soa: soa, proof: proof, zone: zone, orig: 300}
 		ans := &answer{sec: secSecure}
-		if err := r.addNeg(context.Background(), newTask(), ans, ne, now.Add(300*time.Second), name, m.TypeA, true); err != nil {
+		if err := r.addNeg(context.Background(), newTask(r.epoch.Load()), ans, ne, now.Add(300*time.Second), name, m.TypeA, true); err != nil {
 			t.Fatal(err)
 		}
 		if left > 0 && ans.sec != secSecure {

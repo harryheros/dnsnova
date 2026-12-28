@@ -3,8 +3,10 @@ package insight
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -186,6 +188,48 @@ func TestArchiveOffDeletesFiles(t *testing.T) {
 	a.drain()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("written while off")
+	}
+}
+
+// Files that cannot be deleted are reported, and tried again: turned off,
+// the archive must not leave records on disk without a word.
+func TestArchiveReportsFilesLeft(t *testing.T) {
+	a, dir, c, stop := testArchive(t, 7, false)
+	defer stop()
+	var log strings.Builder
+	a.Log = slog.New(slog.NewTextHandler(&log, nil))
+	a.Add(q(c.get(), "left.example", "NOERROR", "upstream"), netip.MustParseAddr("192.0.2.1"))
+	file := filepath.Join(dir, c.get().Format(time.DateOnly)+".tsv")
+	waitFile(t, file)
+	removeFile = func(string) error { return errors.New("read-only file system") }
+	defer func() { removeFile = os.Remove }()
+	a.Configure(ArchiveSettings{Dir: dir})
+	if !strings.Contains(log.String(), "still on disk") || !strings.Contains(log.String(), "read-only file system") {
+		t.Fatalf("logged %q", log.String())
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatal(err)
+	}
+	removeFile = os.Remove
+	log.Reset()
+	a.Sweep() // an hour later
+	if _, err := os.Stat(file); !os.IsNotExist(err) || log.Len() != 0 {
+		t.Fatalf("tried again: %v, logged %q", err, log.String())
+	}
+	// a directory that cannot be read: what is in it is not known
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Sweep()
+	if !strings.Contains(log.String(), "still on disk") {
+		t.Fatalf("unreadable: logged %q", log.String())
+	}
+	// nothing there, and a disk that lets nothing be deleted: all is well
+	os.Remove(dir)
+	removeFile = func(string) error { return errors.New("read-only file system") }
+	log.Reset()
+	if a.Sweep(); log.Len() != 0 {
+		t.Fatalf("nothing to delete: logged %q", log.String())
 	}
 }
 

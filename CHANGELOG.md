@@ -4,6 +4,29 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.4.2 (2026-12-27)
+
+The configuration file is that of 2.4.0, and a saved cache survives the
+upgrade.
+
+### Changed
+
+- Changing the upstreams, turning recursion on or off, or changing what it
+  trusts clears the cache.
+- Lower cache limits apply to what is cached already.
+- The setup wizard fills in Cloudflare and Google. Existing installations are
+  not changed.
+
+### Fixed
+
+- Negative answers behind a CNAME are cached no longer than the CNAME, nor
+  than their zone says.
+- Settings changes and *Clear cache* take full effect at once, also for
+  lookups under way.
+- Settings changes no longer cut off slow queries over QUIC and HTTP/3.
+- Saved files that could not be deleted are reported in the log.
+- Loading a saved cache takes less memory.
+
 ## 2.4.1 (2026-12-26)
 
 **Fixes for the settings history and the saved cache.** The configuration

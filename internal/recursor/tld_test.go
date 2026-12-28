@@ -20,7 +20,7 @@ func TestTLDsAcrossARestart(t *testing.T) {
 	for i, a := range n.roots {
 		root.ns = append(root.ns, nsHost{name: dotted(string(rune('a'+i)) + ".root-servers.net."), addrs: []netip.Addr{a}})
 	}
-	r.storeDeleg(root, 86400) // (the fixture's root gives no addresses with its name servers)
+	r.storeDeleg(r.epoch.Load(), root, 86400) // (the fixture's root gives no addresses with its name servers)
 	var file bytes.Buffer
 	if k, err := r.SaveTLDs(&file); err != nil || k != 2 { // the root and com
 		t.Fatalf("saved %d: %v", k, err)
@@ -65,7 +65,7 @@ func TestTLDsAcrossARestart(t *testing.T) {
 func FuzzLoadTLDs(f *testing.F) {
 	n := world()
 	r := newTest(&testing.T{}, n, true)
-	r.storeDeleg(&delegation{zone: dotted("com."), ns: []nsHost{{name: dotted("ns.com."), addrs: []netip.Addr{comA}}}, signed: true}, 3600)
+	r.storeDeleg(r.epoch.Load(), &delegation{zone: dotted("com."), ns: []nsHost{{name: dotted("ns.com."), addrs: []netip.Addr{comA}}}, signed: true}, 3600)
 	var b bytes.Buffer
 	r.SaveTLDs(&b)
 	f.Add(b.Bytes())
@@ -89,7 +89,7 @@ func TestTLDIsRenewedBeforeItIsForgotten(t *testing.T) {
 	start := time.Now()
 	r.now = func() time.Time { return start.Add(time.Duration(later.Load())) }
 	com := dotted("com.")
-	r.storeDeleg(&delegation{zone: com, ns: []nsHost{{name: dotted("ns.com."), addrs: []netip.Addr{comA}}}}, 86400)
+	r.storeDeleg(r.epoch.Load(), &delegation{zone: com, ns: []nsHost{{name: dotted("ns.com."), addrs: []netip.Addr{comA}}}}, 86400)
 	ask(t, r, "www.example.com.", m.TypeA)
 	if q := n.servers[rootA].queries.Load(); q != 0 {
 		t.Fatalf("%d questions to the root", q)

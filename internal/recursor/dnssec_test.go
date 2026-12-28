@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -291,9 +292,9 @@ func TestNSEC3Proofs(t *testing.T) {
 
 func TestAggressiveNSEC(t *testing.T) {
 	f := loadFixture(t)
-	var x nsecIndex
+	x := nsecIndex{epoch: new(atomic.Uint64)}
 	now := f.now
-	x.add(dotted("example.com."), f.set(t, "example.com.", "example.com.", 6), f.proofs("example.com."), 300, now)
+	x.add(0, dotted("example.com."), f.set(t, "example.com.", "example.com.", 6), f.proofs("example.com."), 300, now)
 	q := dotted
 	cases := []struct {
 		name  string

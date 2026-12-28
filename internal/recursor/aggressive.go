@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	m "github.com/harryheros/dnsnova/internal/dnsmsg"
@@ -23,6 +24,7 @@ const (
 type nsecIndex struct {
 	mu    sync.RWMutex
 	zones map[string]*nsecZone
+	epoch *atomic.Uint64 // as ttlMap.epoch
 }
 
 type nsecZone struct {
@@ -55,14 +57,18 @@ func canonicalKey(name string) (string, bool) {
 	return b.String(), true
 }
 
-// add records validated NSEC sets of zone and its SOA.
-func (x *nsecIndex) add(zone string, soa *rrset, sets []*rrset, ttl uint32, now time.Time) {
+// add records validated NSEC sets of zone and its SOA, found by a lookup of
+// that epoch (as ttlMap.setFor).
+func (x *nsecIndex) add(epoch uint64, zone string, soa *rrset, sets []*rrset, ttl uint32, now time.Time) {
 	if ttl == 0 {
 		return
 	}
 	exp := now.Add(time.Duration(ttl) * time.Second)
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	if epoch != x.epoch.Load() {
+		return
+	}
 	if x.zones == nil {
 		x.zones = map[string]*nsecZone{}
 	}

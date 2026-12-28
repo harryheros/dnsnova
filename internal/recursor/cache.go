@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -16,6 +17,8 @@ import (
 type ttlMap[V any] struct {
 	seed   maphash.Seed
 	shards [64]ttlShard[V]
+	// epoch is Recursor.epoch, for the maps ClearCache empties; else nil
+	epoch *atomic.Uint64
 }
 
 type ttlShard[V any] struct {
@@ -38,12 +41,24 @@ func newTTLMap[V any](limit int) *ttlMap[V] {
 	return t
 }
 
-// setLimit changes the capacity; entries over it leave as others arrive.
+// setLimit changes the capacity. What is over it goes now, whichever (it is
+// asked for again if need be), not when a lookup next needs the room. The
+// rest moves to a new map: one that had many more would keep its size.
 func (t *ttlMap[V]) setLimit(limit int) {
 	for i := range t.shards {
 		s := &t.shards[i]
 		s.mu.Lock()
 		s.max = max(limit/len(t.shards), 16)
+		if len(s.m) > s.max {
+			kept := make(map[string]ttlItem[V], s.max)
+			for k, it := range s.m {
+				if len(kept) == s.max {
+					break
+				}
+				kept[k] = it
+			}
+			s.m = kept
+		}
 		s.mu.Unlock()
 	}
 }
@@ -65,8 +80,24 @@ func (t *ttlMap[V]) set(k string, v V, expire time.Time) {
 	s := t.shard(k)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, ok := s.m[k]
-	for !ok && len(s.m) >= s.max { // more than once only after the limit was lowered
+	s.set(k, v, expire)
+}
+
+// setFor is set for what a lookup of that epoch found: nothing, once the
+// caches were cleared since it began. (Looked at with the shard locked:
+// ClearCache raises the epoch first and empties the shards after, so it
+// finds what was added just before.)
+func (t *ttlMap[V]) setFor(epoch uint64, k string, v V, expire time.Time) {
+	s := t.shard(k)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if epoch == t.epoch.Load() {
+		s.set(k, v, expire)
+	}
+}
+
+func (s *ttlShard[V]) set(k string, v V, expire time.Time) {
+	if _, ok := s.m[k]; !ok && len(s.m) >= s.max {
 		var victim string
 		var first time.Time
 		n := 0
@@ -529,7 +560,7 @@ func (in *infra) size() int {
 // which then needs what the other is looking up.
 type flights struct {
 	mu sync.Mutex
-	m  map[string]*flight
+	m  map[flightKey]*flight
 	// who waits for what, by task (task.who): for another's lookup, or for
 	// any one of its own helpers (lookupHosts, askEarly)
 	waits   map[uint64]*flight
@@ -538,6 +569,13 @@ type flights struct {
 
 var errFlightPanic = errors.New("lookup failed unexpectedly")
 
+// flightKey: what is looked up, and since when. A lookup made after the
+// caches were cleared joins none from before (task.epoch).
+type flightKey struct {
+	epoch uint64
+	what  string
+}
+
 type flight struct {
 	done   chan struct{}
 	leader uint64 // the task making the lookup
@@ -545,10 +583,11 @@ type flight struct {
 	err    error
 }
 
-func (f *flights) do(ctx context.Context, who uint64, key string, fn func() (any, error)) (any, error) {
+func (f *flights) do(ctx context.Context, who, epoch uint64, what string, fn func() (any, error)) (any, error) {
+	key := flightKey{epoch, what}
 	f.mu.Lock()
 	if f.m == nil {
-		f.m, f.waits, f.helpers = map[string]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
+		f.m, f.waits, f.helpers = map[flightKey]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
 	}
 	if c, ok := f.m[key]; ok {
 		if f.stuck(c.leader, map[uint64]bool{who: true}) {
@@ -608,7 +647,7 @@ func (f *flights) waitHelpers(who uint64, hs []uint64) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.helpers == nil {
-		f.m, f.waits, f.helpers = map[string]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
+		f.m, f.waits, f.helpers = map[flightKey]*flight{}, map[uint64]*flight{}, map[uint64][]uint64{}
 	}
 	if len(hs) == 0 {
 		delete(f.helpers, who)

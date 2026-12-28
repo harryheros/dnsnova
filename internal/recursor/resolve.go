@@ -169,14 +169,14 @@ func (r *Recursor) stepAsk(ctx context.Context, t *task, ans *answer, name strin
 	added := false
 	for i := 0; i < maxCNAMEs; i++ {
 		if s := find(cur, qtype); s != nil {
-			cs := r.storeSet(s, resp.zone, proof, now, keep)
+			cs := r.storeSet(t, s, resp.zone, proof, now, keep)
 			return "", true, r.addSet(ctx, t, ans, cs, now.Add(time.Duration(cs.orig)*time.Second), validate)
 		}
 		if qtype == m.TypeANY {
 			found := false
 			for _, s := range sets {
 				if s.name == cur {
-					cs := r.storeSet(s, resp.zone, proof, now, keep)
+					cs := r.storeSet(t, s, resp.zone, proof, now, keep)
 					if err := r.addSet(ctx, t, ans, cs, now.Add(time.Duration(cs.orig)*time.Second), validate); err != nil {
 						return "", false, err
 					}
@@ -188,7 +188,7 @@ func (r *Recursor) stepAsk(ctx context.Context, t *task, ans *answer, name strin
 			}
 		}
 		if dn := findDNAME(sets, cur); dn != nil && qtype != typeDNAME {
-			cs := r.storeSet(dn, resp.zone, nil, now, keep)
+			cs := r.storeSet(t, dn, resp.zone, nil, now, keep)
 			if err := r.addSet(ctx, t, ans, cs, now.Add(time.Duration(cs.orig)*time.Second), validate); err != nil {
 				return "", false, err
 			}
@@ -206,7 +206,7 @@ func (r *Recursor) stepAsk(ctx context.Context, t *task, ans *answer, name strin
 			continue
 		}
 		if s := find(cur, m.TypeCNAME); s != nil && qtype != m.TypeCNAME && len(s.data) == 1 {
-			cs := r.storeSet(s, resp.zone, proof, now, keep)
+			cs := r.storeSet(t, s, resp.zone, proof, now, keep)
 			if err := r.addSet(ctx, t, ans, cs, now.Add(time.Duration(cs.orig)*time.Second), validate); err != nil {
 				return "", false, err
 			}
@@ -238,7 +238,7 @@ func (r *Recursor) stepAsk(ctx context.Context, t *task, ans *answer, name strin
 			k = tkey(name, 0)
 		}
 		if ne.soa != nil && keep {
-			r.negs.set(k, ne, exp)
+			r.negs.setFor(t.epoch, k, ne, exp)
 		}
 		return "", true, r.addNeg(ctx, t, ans, ne, exp, name, qtype, validate)
 	}
@@ -262,14 +262,14 @@ func (a *answer) lastSec() security {
 }
 
 // storeSet makes the cache entry for s, and keeps it when keep is set.
-func (r *Recursor) storeSet(s *rrset, zone string, proof []*rrset, now time.Time, keep bool) *cachedSet {
+func (r *Recursor) storeSet(t *task, s *rrset, zone string, proof []*rrset, now time.Time, keep bool) *cachedSet {
 	ttl := min(s.ttl, maxCacheTTL)
 	cs := &cachedSet{set: s, zone: zone, orig: ttl}
 	if wildcardExpanded(s) {
 		cs.proof = proof
 	}
 	if ttl > 0 && keep {
-		r.sets.set(tkey(s.name, s.typ), cs, now.Add(time.Duration(ttl)*time.Second))
+		r.sets.setFor(t.epoch, tkey(s.name, s.typ), cs, now.Add(time.Duration(ttl)*time.Second))
 	}
 	return cs
 }
@@ -299,7 +299,7 @@ func (r *Recursor) addSet(ctx context.Context, t *task, ans *answer, cs *cachedS
 		// (not one network's answer: what a lookup may not keep, checked
 		// or not)
 		if ttl > 0 && t.shared() && r.keepShared(cs.zone) {
-			r.sets.set(tkey(cs.set.name, cs.set.typ), v, exp)
+			r.sets.setFor(t.epoch, tkey(cs.set.name, cs.set.typ), v, exp)
 		}
 		cs = v
 	}
@@ -327,7 +327,7 @@ func (r *Recursor) addNeg(ctx context.Context, t *task, ans *answer, ne *negEntr
 			k = tkey(name, 0)
 		}
 		if (ne.soa != nil || qtype == typeDS) && exp.After(r.now()) && t.shared() && r.keepShared(ne.zone) {
-			r.negs.set(k, v, exp)
+			r.negs.setFor(t.epoch, k, v, exp)
 		}
 		ne = v
 	}

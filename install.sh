@@ -520,7 +520,7 @@ configure() {
     while [ ${#UPSTREAMS[@]} -eq 0 ]; do
         [ -n "$TTY" ] || die "no upstream: pass --upstream (e.g. --upstream https://1.1.1.1/dns-query)"
         echo "  Upstream resolvers, for example:"
-        echo "    https://1.1.1.1/dns-query   https://dns.google/dns-query   tls://dns.quad9.net   8.8.8.8"
+        echo "    https://1.1.1.1/dns-query   https://dns.google/dns-query   tls://one.one.one.one   8.8.8.8"
         ask "Upstreams (space-separated)" ""
         read -r -a UPSTREAMS <<< "$REPLY"
     done

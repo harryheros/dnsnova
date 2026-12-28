@@ -548,8 +548,12 @@ func (a *Admin) getClients(w http.ResponseWriter, r *http.Request, c *call) {
 }
 
 func (a *Admin) clearCache(w http.ResponseWriter, r *http.Request, c *call) {
-	a.b.ClearCache()
+	err := a.b.ClearCache()
 	a.log.Info("admin: cache cleared", "user", c.sess.user)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

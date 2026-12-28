@@ -120,6 +120,10 @@ type Recursor struct {
 	delegs   *ttlMap[*delegation]
 	infra    *infra
 	fl       flights
+	// epoch goes up when the caches are cleared, because what they hold is
+	// no longer wanted or no longer trusted. A lookup notes it before it
+	// begins (task.epoch), and one from before then adds nothing any more.
+	epoch atomic.Uint64
 	// private locality (locality.go): nil when off; the answers for every
 	// view of names whose answers vary; delegations learned through one
 	// path (keyed by zone and view)
@@ -127,10 +131,8 @@ type Recursor struct {
 	locGen  atomic.Uint64 // the last locState.gen given
 	lsets   *ttlMap[*locEntry]
 	vdelegs *ttlMap[*delegation]
-	// netMu orders a change of the client subnet, or of the exits, against
-	// clients' resolutions (see SetConfig, setLocality): nothing learned for
-	// the old network is cached after it, and no lookup sees two sets of
-	// exits.
+	// netMu orders a change of the exits against clients' resolutions (see
+	// setLocality): no lookup sees two sets of them.
 	netMu sync.RWMutex
 	Stats Stats
 	log   *slog.Logger
@@ -230,13 +232,16 @@ func New(c Config, log *slog.Logger) *Recursor {
 		port:    53,
 		hostV6:  hasGlobalIPv6,
 	}
+	r.sets.epoch, r.wilds.epoch, r.negs.epoch, r.keys.epoch, r.delegs.epoch = &r.epoch, &r.epoch, &r.epoch, &r.epoch, &r.epoch
+	r.lsets.epoch, r.vdelegs.epoch, r.nocuts.epoch, r.fulls.epoch, r.nsecs.epoch = &r.epoch, &r.epoch, &r.epoch, &r.epoch, &r.epoch
 	rand.Read(r.cookieKey[:])
 	r.send = r.exchange
 	r.SetConfig(c)
 	return r
 }
 
-// SetConfig applies a new configuration; caches are kept, and resized.
+// SetConfig applies a new configuration; the caches are resized, and kept
+// unless what they hold is for another network or was trusted otherwise.
 func (r *Recursor) SetConfig(c Config) {
 	if len(c.RootHints) == 0 {
 		for _, s := range builtinRoots {
@@ -264,19 +269,10 @@ func (r *Recursor) SetConfig(c Config) {
 	r.negs.setLimit(size / 4)
 	r.delegs.setLimit(size / 4)
 	old := r.cfg.Load()
-	if old != nil && !bytes.Equal(old.ECS, c.ECS) {
-		// Wait for resolutions still asking for the old network, then
-		// forget what they learned.
-		r.netMu.Lock()
-		r.cfg.Store(&c)
-		r.ClearCache()
-		r.netMu.Unlock()
-	} else {
-		r.cfg.Store(&c)
-	}
+	r.cfg.Store(&c)
 	r.anchors.Store(ds)
 	r.setLocality(c.Locality)
-	if old != nil && (old.DNSSEC != c.DNSSEC || fmt.Sprint(old.TrustAnchors) != fmt.Sprint(c.TrustAnchors) || fmt.Sprint(old.NTAs) != fmt.Sprint(c.NTAs) ||
+	if old != nil && (!bytes.Equal(old.ECS, c.ECS) || old.DNSSEC != c.DNSSEC || fmt.Sprint(old.TrustAnchors) != fmt.Sprint(c.TrustAnchors) || fmt.Sprint(old.NTAs) != fmt.Sprint(c.NTAs) ||
 		fmt.Sprint(old.RootHints) != fmt.Sprint(c.RootHints)) {
 		r.ClearCache()
 	}
@@ -288,8 +284,10 @@ func (r *Recursor) Healthy() bool {
 	return r.failRun.Load() < 20 || r.now().UnixNano()-r.lastOK.Load() < int64(30*time.Second)
 }
 
-// ClearCache forgets everything learned.
+// ClearCache forgets everything learned, and what lookups under way would
+// still add. (They are not waited for: their clients are answered.)
 func (r *Recursor) ClearCache() {
+	r.epoch.Add(1)
 	r.sets.clear()
 	r.wilds.clear()
 	r.negs.clear()
@@ -380,6 +378,9 @@ type task struct {
 	clientView int
 	gen        uint64
 	splice     *splice
+	// epoch: Recursor.epoch when it began; only while that is unchanged
+	// does it add to the caches
+	epoch uint64
 	// check: the lookup in progress is validated (resolve)
 	check bool
 	// probing: the silent zone this lookup tries again. Should its servers
@@ -408,8 +409,11 @@ const (
 	maxReferrals      = 40
 )
 
-func newTask() *task {
-	return &task{budget: maxQueriesPerTask, sigBudget: maxValidations, view: -1}
+// newTask returns a task that adds to the caches as they are at epoch: read
+// before the configuration, so that a task of the present epoch never works
+// with an older one.
+func newTask(epoch uint64) *task {
+	return &task{budget: maxQueriesPerTask, sigBudget: maxValidations, view: -1, epoch: epoch}
 }
 
 // Exchange implements resolver.Exchanger: msg is a query (RD set, CD and DO
@@ -445,12 +449,24 @@ func WithSubnet(ctx context.Context, ecs []byte) context.Context {
 // pin, when set, asks every zone below the top-level domains through
 // that exit (ExchangeExit).
 func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pin *exitPath) ([]byte, error) {
+	epoch := r.epoch.Load()
+	resp, err := r.answerOnce(ctx, msg, private, pin)
+	if err != nil && epoch != r.epoch.Load() && ctx.Err() == nil {
+		// The caches were cleared under it, and with them the way it had
+		// come (which zone is above which): once more, from the start.
+		return r.answerOnce(ctx, msg, private, pin)
+	}
+	return resp, err
+}
+
+func (r *Recursor) answerOnce(ctx context.Context, msg []byte, private bool, pin *exitPath) ([]byte, error) {
 	q, rcode, err := m.ParseQuery(msg)
 	if err != nil {
 		return nil, err
 	}
 	r.netMu.RLock()
 	defer r.netMu.RUnlock()
+	epoch := r.epoch.Load()
 	cfg := r.cfg.Load()
 	flags := uint16(m.FlagQR|m.FlagRA) | q.Flags&(m.FlagRD|m.FlagCD)
 	if rcode != 0 || q.Class != m.ClassIN {
@@ -474,7 +490,7 @@ func (r *Recursor) answerQuery(ctx context.Context, msg []byte, private bool, pi
 			ctx, private = WithSubnet(ctx, echo), true
 		}
 	}
-	t := newTask()
+	t := newTask(epoch)
 	t.private = private
 	// the exits stay these until the lookup is done (netMu)
 	lc, x := r.loc.Load(), locality.VariantsFrom(ctx)

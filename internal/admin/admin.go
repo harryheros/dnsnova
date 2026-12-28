@@ -86,7 +86,9 @@ type Backend interface {
 	Certificate() tlsmgr.Status
 	Events(limit int) []events.Event
 	Cache() (positive, negative int)
-	ClearCache()
+	// ClearCache forgets every cached answer. An error: a saved copy of
+	// them could not be removed.
+	ClearCache() error
 	Listeners() map[string][]string
 	// Addresses lists the host's IP addresses.
 	Addresses() []HostAddress

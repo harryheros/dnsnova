@@ -21,7 +21,7 @@ import (
 func TestCacheSizeIsHonoured(t *testing.T) {
 	c := newCache(100)
 	for i := range 5000 {
-		c.set(fmt.Sprintf("k%d", i), &entry{expire: time.Now().Add(time.Hour)})
+		c.set(fmt.Sprintf("k%d", i), &entry{expire: time.Now().Add(time.Hour)}, 0)
 	}
 	if p, n := c.counts(); p+n > 100+255 {
 		t.Fatalf("size 100 holds %d entries", p+n)

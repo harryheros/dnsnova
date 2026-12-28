@@ -739,8 +739,8 @@ func TestCacheResizedOnReload(t *testing.T) {
 // only when their zone happens to fill up.
 func TestNSECIndexSwept(t *testing.T) {
 	f := loadFixture(t)
-	var x nsecIndex
-	x.add(dotted("example.com."), f.set(t, "example.com.", "example.com.", 6), f.proofs("example.com."), 300, f.now)
+	x := nsecIndex{epoch: new(atomic.Uint64)}
+	x.add(0, dotted("example.com."), f.set(t, "example.com.", "example.com.", 6), f.proofs("example.com."), 300, f.now)
 	if len(x.zones) != 1 {
 		t.Fatal("nothing indexed")
 	}

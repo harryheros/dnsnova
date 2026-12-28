@@ -35,7 +35,7 @@ func (r *Recursor) renew(t *task, zone string) {
 		defer r.renewing.Store(false)
 		ctx, cancel := context.WithTimeout(context.Background(), helpTime)
 		defer cancel()
-		h := newTask()
+		h := newTask(r.epoch.Load())
 		h.depth = 1 // never a client's own chain
 		msg, err := r.query(ctx, h, r.rootDeleg(ctx, h), zone, m.TypeA, true)
 		if err != nil {
@@ -43,8 +43,8 @@ func (r *Recursor) renew(t *task, zone string) {
 		}
 		if d, ttl := referral(msg, "", zone); d != nil && d.zone == zone {
 			d.signed = slices.ContainsFunc(msg.authority, func(a rr) bool { return a.typ == typeDS && a.name == zone })
-			r.storeDeleg(d, ttl)
-			r.storeReferralDS(msg, zone, "")
+			r.storeDeleg(h.epoch, d, ttl)
+			r.storeReferralDS(h.epoch, msg, zone, "")
 		}
 	}()
 }

@@ -435,13 +435,18 @@ func (s *Server) Events(limit int) []events.Event { return s.EventLog.Recent(lim
 // Cache implements admin.Backend.
 func (s *Server) Cache() (positive, negative int) { return s.res.CacheCounts() }
 
-// ClearCache implements admin.Backend.
-func (s *Server) ClearCache() {
-	s.res.ClearCache()
+// ClearCache implements admin.Backend. The recursion's comes first: the
+// resolver keeps nothing looked up before its own is cleared.
+func (s *Server) ClearCache() error {
 	s.Rec.ClearCache()
+	s.res.ClearCache()
 	if st := s.state.Load(); st != nil {
-		s.dropCacheFile(st.cfg) // or the old answers would come back after a restart
+		// or the old answers would come back after a restart
+		if err := s.dropCacheFile(st.cfg); err != nil {
+			return fmt.Errorf("the cache is cleared, but its saved copy could not be removed: %w", err)
+		}
 	}
+	return nil
 }
 
 // Listeners implements admin.Backend.

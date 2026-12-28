@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -57,6 +58,9 @@ type ArchiveSettings struct {
 
 // Archive writes queries to disk. Safe for concurrent use.
 type Archive struct {
+	// Log, when set, is told of files that could not be deleted.
+	Log *slog.Logger
+
 	mu      sync.Mutex // set, w, f, day
 	set     ArchiveSettings
 	ch      chan Query
@@ -504,39 +508,62 @@ func appendFile(dst, src string) error {
 	return out.Close()
 }
 
+// removeFile is os.Remove; tests replace it.
+var removeFile = os.Remove
+
 // Sweep deletes files older than the days kept (all of them when off) and
-// compresses finished days left plain, as after a crash.
+// compresses finished days left plain, as after a crash. What it cannot
+// delete is logged, and tried again every hour (Run).
 func (a *Archive) Sweep() {
+	if err := a.sweep(); err != nil && a.Log != nil {
+		a.Log.Warn("query archive: files past their time could not be deleted and are still on disk; tried again every hour", "err", err)
+	}
+}
+
+func (a *Archive) sweep() error {
 	a.mu.Lock()
 	s, today := a.set, a.now().UTC().Format(time.DateOnly)
 	on := a.on.Load()
 	a.mu.Unlock()
 	if s.Dir == "" {
-		return
+		return nil
+	}
+	var errs []error
+	remove := func(name string) {
+		path := filepath.Join(s.Dir, name)
+		if err := removeFile(path); err != nil {
+			// (on a read-only disk, deleting what is not there fails as well)
+			if _, gone := os.Lstat(path); !errors.Is(gone, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+		}
 	}
 	a.cmu.Lock() // no compression is writing its temporary file now
 	if ents, err := os.ReadDir(s.Dir); err == nil {
 		for _, e := range ents {
 			if day, _, ok := strings.Cut(e.Name(), ".tsv.gz.tmp"); ok && len(day) == len(time.DateOnly) {
-				os.Remove(filepath.Join(s.Dir, e.Name())) // left by a crash
+				remove(e.Name()) // left by a crash
 			}
 		}
 	}
 	a.cmu.Unlock()
-	files, _ := a.files(s.Dir)
+	files, err := a.files(s.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err) // what is there is not known
+	}
 	first := a.now().UTC().AddDate(0, 0, -(s.Days - 1)).Format(time.DateOnly)
 	for _, f := range files {
 		switch {
 		case !on || f.Day < first:
-			os.Remove(filepath.Join(s.Dir, f.Name))
+			remove(f.Name)
 		case !f.Gzip && f.Day < today && !a.writing(f.Day):
 			a.compress(f.Day)
 		}
 	}
 	if !on {
-		os.Remove(filepath.Join(s.Dir, fullMarker))
+		remove(fullMarker)
 		os.Remove(s.Dir) // only if empty
-		return
+		return errors.Join(errs...)
 	}
 	// the last file with whole addresses deleted: none are on disk now
 	a.mu.Lock()
@@ -552,6 +579,7 @@ func (a *Archive) Sweep() {
 		a.fullLast = ""
 		writeMarker(s.Dir, "")
 	}
+	return errors.Join(errs...)
 }
 
 // hasDayLocked reports whether a file of day or an earlier one is on disk.

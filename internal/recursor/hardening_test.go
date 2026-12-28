@@ -217,7 +217,7 @@ func TestNSAddressesBounded(t *testing.T) {
 		}
 	}
 	r := newTest(t, world(), true)
-	addrs := r.serverAddrs(t.Context(), newTask(), d, r.cfg.Load(), false)
+	addrs := r.serverAddrs(t.Context(), newTask(r.epoch.Load()), d, r.cfg.Load(), false)
 	if len(addrs) != maxAddrsPerNS { // the six shared ones, once each
 		t.Fatalf("%d addresses", len(addrs))
 	}
