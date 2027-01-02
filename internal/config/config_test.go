@@ -130,14 +130,18 @@ func TestStoreWriteConflictHistoryRestore(t *testing.T) {
 		t.Fatalf("history: %v %v", hist, err)
 	}
 	cur, _ := s.Load()
-	restored, err := s.Restore(hist[0].Name, cur.Hash)
+	old, err := s.ReadHistory(hist[0].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := s.Write(old, cur.Hash)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if restored.Config.Upstream.Parallel != 2 {
 		t.Fatal("restore did not bring back the original file")
 	}
-	if _, err := s.Restore("../../etc/passwd", restored.Hash); err == nil {
+	if _, err := s.ReadHistory("../../etc/passwd"); err == nil {
 		t.Fatal("path traversal accepted")
 	}
 

@@ -16,7 +16,7 @@ func (s *Server) applyCookies(c *config.Config) {
 		return
 	}
 	if s.cookieJar == nil {
-		path := filepath.Join(c.Server.DataDir, "secrets", "cookie-secret")
+		path := filepath.Join(s.effectiveDataDir(c), "secrets", "cookie-secret")
 		secret, err := cookie.LoadSecret(path)
 		if err != nil {
 			s.Log.Error("DNS Cookies are off: cannot read or create the secret", "err", err)

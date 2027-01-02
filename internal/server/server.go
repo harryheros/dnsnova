@@ -100,10 +100,13 @@ type Server struct {
 	nodFull  atomic.Bool
 	nodAlert atomic.Bool
 
-	res   *resolver.Resolver
-	state atomic.Pointer[state]
-	snap  atomic.Pointer[config.Snapshot]
-	hash  string
+	res              *resolver.Resolver
+	state            atomic.Pointer[state]
+	snap             atomic.Pointer[config.Snapshot]
+	hash             string
+	dataDir          string // boot-bound effective data_dir; changes require restart
+	cacheDropPending atomic.Bool
+	listenerDegraded atomic.Bool
 
 	// applyMu is held from reading a configuration until it is applied, or
 	// put back: by the admin API, a reload and a cluster sync alike.
@@ -395,10 +398,20 @@ func groupsFrom(c *config.Config) *resolver.Groups {
 			gs.AddLink(link, rg)
 		}
 		for _, p := range g.Networks {
-			gs.Add(p, rg)
+			gs.AddUnsorted(p, rg)
 		}
 	}
+	gs.Sort()
 	return gs
+}
+
+// effectiveDataDir returns the boot-bound data_dir captured at Start, keeping
+// live storage on the original directory until restart even if config changes.
+func (s *Server) effectiveDataDir(c *config.Config) string {
+	if s.dataDir != "" {
+		return s.dataDir
+	}
+	return c.Server.DataDir
 }
 
 // tapSettings configures dnstap; the identity is the node's name.
@@ -409,10 +422,10 @@ func (s *Server) tapSettings(c *config.Config) dnstap.Settings {
 	}
 }
 
-// archiveSettings places the query archive in data_dir/querylog.
-func archiveSettings(c *config.Config) insight.ArchiveSettings {
+// archiveSettings places the query archive in the effective data_dir/querylog.
+func (s *Server) archiveSettings(c *config.Config) insight.ArchiveSettings {
 	return insight.ArchiveSettings{
-		Dir:    filepath.Join(c.Server.DataDir, insight.ArchiveDir),
+		Dir:    filepath.Join(s.effectiveDataDir(c), insight.ArchiveDir),
 		Days:   c.Log.QueryDays,
 		FullIP: c.Log.QueryFullIP,
 	}
@@ -508,6 +521,7 @@ func (s *Server) Start() error {
 	if err != nil {
 		return err
 	}
+	s.dataDir = snap.Config.Server.DataDir
 	for _, w := range snap.Warnings {
 		s.Log.Warn(w)
 	}
@@ -525,7 +539,7 @@ func (s *Server) Start() error {
 	s.applyLocality(snap.Config)
 	s.loadZones(snap.Config)
 	s.applyRetention(snap.Config)
-	s.QArchive.Configure(archiveSettings(snap.Config))
+	s.QArchive.Configure(s.archiveSettings(snap.Config))
 	s.Tap.Configure(s.tapSettings(snap.Config))
 	s.applyNOD(snap.Config)
 	s.startFilter(snap.Config)
@@ -564,6 +578,7 @@ func (s *Server) Start() error {
 	go s.recordHistory()
 	go s.cacheSaver()
 	go s.watchHostsFiles(hostsFP)
+	go s.watchListeners(5 * time.Second)
 	if err := s.startCluster(snap.Config); err != nil {
 		s.closeAllLocked()
 		return err
@@ -586,13 +601,18 @@ func (s *Server) Reload() error {
 
 func (s *Server) reloadLocked() error {
 	snap, err := s.loadSnapshot()
-	if err != nil {
-		return err
+	if err == nil {
+		for _, w := range snap.Warnings {
+			s.Log.Warn(w)
+		}
+		err = s.Apply(snap)
 	}
-	for _, w := range snap.Warnings {
-		s.Log.Warn(w)
+	// loadSnapshot reads the raw file before parsing or merging. A failed
+	// load needs the same watcher retry as a failed listener activation.
+	if err != nil && s.Store != nil {
+		s.Store.MarkUnapplied()
 	}
-	return s.Apply(snap)
+	return err
 }
 
 // Apply switches to a loaded configuration: the certificate settings are
@@ -637,12 +657,18 @@ func (s *Server) Apply(snap *config.Snapshot) error {
 	s.applyLocality(snap.Config)
 	s.applyCookies(snap.Config)
 	s.applyRetention(snap.Config)
-	s.QArchive.Configure(archiveSettings(snap.Config))
+	s.QArchive.Configure(s.archiveSettings(snap.Config))
 	s.Tap.Configure(s.tapSettings(snap.Config))
 	s.applyNOD(snap.Config)
 	s.Filter.Configure(filterSettings(snap.Config))
 	if !snap.Config.PersistCache() {
-		s.dropCacheFile(snap.Config)
+		if err := s.dropCacheFile(snap.Config); err != nil {
+			s.cacheDropPending.Store(true)
+		} else {
+			s.cacheDropPending.Store(false)
+		}
+	} else {
+		s.cacheDropPending.Store(false)
 	}
 	s.applyAlerts(snap.Config)
 	s.noteReload(nil)
@@ -695,6 +721,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 					o := old
 					reopen = append(reopen, func() {
 						if err := open(o); err != nil {
+							s.listenerDegraded.Store(true)
 							s.Log.Error("could not reopen listener", "proto", name, "addr", o, "err", err)
 						}
 					})
@@ -771,6 +798,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 				if l, err := s.listenUDP(a); err == nil {
 					s.udp[a] = l
 				} else {
+					s.listenerDegraded.Store(true)
 					s.Log.Error("could not reopen listener", "proto", "udp", "addr", a, "err", err)
 				}
 			})
@@ -798,6 +826,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 					if l, err := s.listenTCP(a, tlsConf, proto, name); err == nil {
 						m[a] = l
 					} else {
+						s.listenerDegraded.Store(true)
 						s.Log.Error("could not reopen listener", "proto", name, "addr", a, "err", err)
 					}
 				})
@@ -825,6 +854,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 				if l, err := s.listenDoQ(a, s.tlsDoQ); err == nil {
 					s.doq[a] = l
 				} else {
+					s.listenerDegraded.Store(true)
 					s.Log.Error("could not reopen listener", "proto", "doq", "addr", a, "err", err)
 				}
 			})
@@ -859,6 +889,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 				if l, err := s.listenHTTPS(a, oldPath, http.HandlerFunc(s.handleDoH), s.tlsDoH, oldH3); err == nil {
 					s.https[a] = l
 				} else {
+					s.listenerDegraded.Store(true)
 					s.Log.Error("could not reopen listener", "proto", "https", "addr", a, "err", err)
 				}
 			})
@@ -884,6 +915,7 @@ func (s *Server) syncListeners(c *config.Config) error {
 				if l, err := s.listenHTTP(oldAddr, oldPath, http.HandlerFunc(s.handleDoH), nil); err == nil {
 					s.doh = l
 				} else {
+					s.listenerDegraded.Store(true)
 					s.Log.Error("could not reopen listener", "proto", "doh", "addr", oldAddr, "err", err)
 				}
 			})
@@ -1204,8 +1236,65 @@ func (s *Server) recordHistory() {
 	}
 }
 
-// WatchConfig reloads the configuration when the file changes on disk.
+// WatchConfig reloads the configuration when the file changes on disk,
+// retrying transient activation failures with bounded backoff and periodically
+// verifying the content hash to catch same-size/same-timestamp edits.
 func (s *Server) WatchConfig(every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	var ticks int
+	var retryAt time.Time
+	var rejected string
+	retryBackoff := every
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case now := <-t.C:
+			ticks++
+			if now.Before(retryAt) && s.Store.DiskHash() == rejected {
+				continue
+			}
+			forceHash := ticks%6 == 0
+			changed := s.Store.Changed()
+			if !changed && forceHash {
+				changed = s.Store.ChangedForceHash()
+			}
+			if !changed {
+				continue
+			}
+			s.applyMu.Lock()
+			var err error
+			recheck := s.Store.Changed()
+			if !recheck && forceHash {
+				recheck = s.Store.ChangedForceHash()
+			}
+			if recheck { // still: not by the web interface, which applies it itself
+				err = s.reloadLocked()
+			}
+			s.applyMu.Unlock()
+			if err != nil {
+				hash := s.Store.DiskHash()
+				if retryAt.IsZero() || hash != rejected {
+					s.Log.Error("configuration file changed but was not applied", "err", err)
+					retryBackoff = every
+					rejected = hash
+				}
+				s.noteReload(err)
+				retryAt = now.Add(retryBackoff)
+				retryBackoff = min(retryBackoff*2, 5*time.Minute)
+			} else {
+				retryAt = time.Time{}
+				retryBackoff = every
+			}
+		}
+	}
+}
+
+// watchListeners periodically checks whether any scoped IPv6 listener became
+// stale after interface recreation or whether a previous rollback left a
+// listener missing, reconciling bindings automatically without a file edit.
+func (s *Server) watchListeners(every time.Duration) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -1213,21 +1302,67 @@ func (s *Server) WatchConfig(every time.Duration) {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			if !s.Store.Changed() {
+			if !s.needsListenerReconcile() {
 				continue
 			}
-			s.applyMu.Lock()
-			var err error
-			if s.Store.Changed() { // still: not by the web interface, which applies it itself
-				err = s.reloadLocked()
-			}
-			s.applyMu.Unlock()
-			if err != nil {
-				s.Log.Error("configuration file changed but was not applied", "err", err)
-				s.noteReload(err)
-			}
+			s.reconcileListeners()
 		}
 	}
+}
+
+func (s *Server) needsListenerReconcile() bool {
+	if s.listenerDegraded.Load() {
+		return true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range s.udp {
+		if zoneStale(l.zone, l.ifIndex) {
+			return true
+		}
+	}
+	for _, l := range s.tcp {
+		if zoneStale(l.zone, l.ifIndex) {
+			return true
+		}
+	}
+	for _, l := range s.dot {
+		if zoneStale(l.zone, l.ifIndex) {
+			return true
+		}
+	}
+	for _, l := range s.doq {
+		if zoneStale(l.zone, l.ifIndex) {
+			return true
+		}
+	}
+	for _, l := range s.https {
+		if zoneStale(l.zone, l.ifIndex) {
+			return true
+		}
+	}
+	if s.doh != nil && zoneStale(s.doh.zone, s.doh.ifIndex) {
+		return true
+	}
+	return false
+}
+
+// reconcileListeners re-runs syncListeners for the active configuration.
+func (s *Server) reconcileListeners() error {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	st := s.state.Load()
+	if st == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.syncListeners(st.cfg); err != nil {
+		s.Log.Warn("listener reconciliation failed; will retry", "err", err)
+		return err
+	}
+	s.listenerDegraded.Store(false)
+	return nil
 }
 
 func (s *Server) sweeper() {
@@ -1240,6 +1375,11 @@ func (s *Server) sweeper() {
 		case <-t.C:
 			if st := s.state.Load(); st != nil {
 				st.guard.Sweep()
+				if s.cacheDropPending.Load() && !st.cfg.PersistCache() {
+					if err := s.dropCacheFile(st.cfg); err == nil {
+						s.cacheDropPending.Store(false)
+					}
+				}
 			}
 		}
 	}

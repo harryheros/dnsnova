@@ -117,7 +117,7 @@ func TestHistoryOrderWithAnyClock(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			snap = saveN(t, s, snap, 1, HistoryLimit+7)
+			saveN(t, s, snap, 1, HistoryLimit+7)
 			historyEnds(t, s, HistoryLimit+6)
 
 			// a restart, with the clock an hour behind the newest name
@@ -176,9 +176,6 @@ func TestHistoryIsPerFile(t *testing.T) {
 	if _, err := a.ReadHistory(office[0].Name); err == nil {
 		t.Error("home reads a version of home-office")
 	}
-	if _, err := a.Restore(office[0].Name, ""); err == nil {
-		t.Error("home restores a version of home-office")
-	}
 	if _, err := b.ReadHistory(office[0].Name); err != nil {
 		t.Error(err)
 	}
@@ -189,46 +186,6 @@ func TestHistoryIsPerFile(t *testing.T) {
 		t.Errorf("deleting home's versions left %d of home-office's 2", len(left))
 	}
 	historyEnds(t, z, HistoryLimit-1)
-}
-
-// A change that is undone leaves the file and a full history as they were.
-func TestUndoneChangeLeavesHistoryAlone(t *testing.T) {
-	s, snap := fileStore(t, t.TempDir(), "dnsnova.toml")
-	snap = saveN(t, s, snap, 1, HistoryLimit+2)
-	before := names(t, s)
-	for range 3 {
-		tried, change, err := s.Try(append(minimal(), []byte("# does not work\n")...), snap.Hash)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if tried.Hash == snap.Hash {
-			t.Fatal("nothing was written")
-		}
-		if err := change.Undo(snap.Doc.Src); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if after := names(t, s); after != before {
-		t.Errorf("history before: %s\nafter: %s", before, after)
-	}
-	if s.Changed() {
-		t.Error("the file put back counts as changed by someone else")
-	}
-	saveN(t, s, snap, HistoryLimit+3, 1)
-	historyEnds(t, s, HistoryLimit+2)
-
-	// not over an edit made in between
-	snap, _ = s.Load()
-	_, change, err := s.Try(minimal(), snap.Hash)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(s.Path, append(minimal(), []byte("# by hand\n")...), 0o640); err != nil {
-		t.Fatal(err)
-	}
-	if err := change.Undo(snap.Doc.Src); err != ErrConflict {
-		t.Errorf("undo over someone else's edit: %v", err)
-	}
 }
 
 // A file that cannot be written leaves a full history as it was.

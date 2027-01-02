@@ -21,19 +21,25 @@ const cacheSaveEvery = 10 * time.Minute
 
 var cacheSaveMu sync.Mutex // one save or removal at a time
 
-func cachePath(c *config.Config) string { return filepath.Join(c.Server.DataDir, cacheFile) }
+func (s *Server) cachePath(c *config.Config) string {
+	return filepath.Join(s.effectiveDataDir(c), cacheFile)
+}
 
 // serversFile keeps what recursion learned about name servers (how fast
 // each answers, and quirks) with the cache: addresses and timings only.
 const serversFile = "servers.bin"
 
-func serversPath(c *config.Config) string { return filepath.Join(c.Server.DataDir, serversFile) }
+func (s *Server) serversPath(c *config.Config) string {
+	return filepath.Join(s.effectiveDataDir(c), serversFile)
+}
 
 // tldsFile keeps, beside it, where the top-level domains are (com, org):
 // the first lookups after a restart then need not ask the root.
 const tldsFile = "tlds.bin"
 
-func tldsPath(c *config.Config) string { return filepath.Join(c.Server.DataDir, tldsFile) }
+func (s *Server) tldsPath(c *config.Config) string {
+	return filepath.Join(s.effectiveDataDir(c), tldsFile)
+}
 
 // loadServers teaches recursion what it knew about name servers before
 // the restart, when the cache is kept. Like the cache, a damaged file is
@@ -42,7 +48,7 @@ func (s *Server) loadServers(c *config.Config) {
 	if !c.PersistCache() || s.Rec == nil {
 		return
 	}
-	f, err := os.Open(serversPath(c))
+	f, err := os.Open(s.serversPath(c))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -53,7 +59,7 @@ func (s *Server) loadServers(c *config.Config) {
 	defer f.Close()
 	n, err := s.Rec.LoadServers(f)
 	if err != nil {
-		s.Log.Warn("could not load saved name server statistics; DNSNova will measure response times again", "file", serversPath(c), "err", err)
+		s.Log.Warn("could not load saved name server statistics; DNSNova will measure response times again", "file", s.serversPath(c), "err", err)
 		return
 	}
 	if n > 0 {
@@ -66,7 +72,7 @@ func (s *Server) loadTLDs(c *config.Config) {
 	if !c.PersistCache() || s.Rec == nil {
 		return
 	}
-	f, err := os.Open(tldsPath(c))
+	f, err := os.Open(s.tldsPath(c))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -76,7 +82,7 @@ func (s *Server) loadTLDs(c *config.Config) {
 		n, err = s.Rec.LoadTLDs(f)
 	}
 	if err != nil {
-		s.Log.Warn("could not load the saved top-level domains; DNSNova will ask the root for them again", "file", tldsPath(c), "err", err)
+		s.Log.Warn("could not load the saved top-level domains; DNSNova will ask the root for them again", "file", s.tldsPath(c), "err", err)
 		return
 	}
 	if n > 0 {
@@ -89,10 +95,12 @@ func (s *Server) loadTLDs(c *config.Config) {
 // cache then starts empty, as without the setting.
 func (s *Server) loadCache(c *config.Config) {
 	if !c.PersistCache() {
-		s.dropCacheFile(c)
+		if err := s.dropCacheFile(c); err != nil {
+			s.cacheDropPending.Store(true)
+		}
 		return
 	}
-	f, err := os.Open(cachePath(c))
+	f, err := os.Open(s.cachePath(c))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -104,7 +112,7 @@ func (s *Server) loadCache(c *config.Config) {
 	start := time.Now()
 	n, err := s.res.LoadCache(f)
 	if err != nil {
-		s.Log.Warn("cache file not loaded: the cache starts empty", "file", cachePath(c), "err", err)
+		s.Log.Warn("cache file not loaded: the cache starts empty", "file", s.cachePath(c), "err", err)
 		return
 	}
 	s.Log.Info("cache loaded", "entries", n, "took", time.Since(start).Round(time.Millisecond).String())
@@ -122,26 +130,26 @@ func (s *Server) saveCache() error {
 	if st == nil || s.res == nil || !st.cfg.PersistCache() {
 		return nil
 	}
-	if err := removeUnfinished(st.cfg); err != nil {
+	if err := s.removeUnfinished(st.cfg); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(cachePath(st.cfg), func(w io.Writer) error { _, err := s.res.SaveCache(w); return err }); err != nil {
+	if err := writeFileAtomic(s.cachePath(st.cfg), func(w io.Writer) error { _, err := s.res.SaveCache(w); return err }); err != nil {
 		return err
 	}
 	if s.Rec == nil {
 		return nil
 	}
 	if localityOn(st.cfg) {
-		if err := writeFileAtomic(zonesPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveZones(w); return err }); err != nil {
+		if err := writeFileAtomic(s.zonesPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveZones(w); return err }); err != nil {
 			return err
 		}
-	} else if err := remove(zonesPath(st.cfg)); err != nil {
+	} else if err := remove(s.zonesPath(st.cfg)); err != nil {
 		return err
 	}
-	if err := writeFileAtomic(tldsPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveTLDs(w); return err }); err != nil {
+	if err := writeFileAtomic(s.tldsPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveTLDs(w); return err }); err != nil {
 		return err
 	}
-	return writeFileAtomic(serversPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveServers(w); return err })
+	return writeFileAtomic(s.serversPath(st.cfg), func(w io.Writer) error { _, err := s.Rec.SaveServers(w); return err })
 }
 
 // writeFileAtomic writes path through a temporary file (mode 0600) that
@@ -174,8 +182,8 @@ func writeFileAtomic(path string, write func(io.Writer) error) error {
 func tempPattern(path string) string { return "." + filepath.Base(path) + ".tmp-*" }
 
 // savedFiles are the files saved with the cache (cache.persist).
-func savedFiles(c *config.Config) []string {
-	return []string{cachePath(c), serversPath(c), tldsPath(c), zonesPath(c)}
+func (s *Server) savedFiles(c *config.Config) []string {
+	return []string{s.cachePath(c), s.serversPath(c), s.tldsPath(c), s.zonesPath(c)}
 }
 
 // remove deletes a file; one that is not there is no error. (Looked for
@@ -194,9 +202,9 @@ func remove(path string) error {
 // removeUnfinished deletes what a save cut short left behind (a crash, a
 // power cut): temporary files with the same names in them as the cache.
 // (cacheSaveMu is held: none is being written.)
-func removeUnfinished(c *config.Config) error {
+func (s *Server) removeUnfinished(c *config.Config) error {
 	var errs []error
-	for _, path := range savedFiles(c) {
+	for _, path := range s.savedFiles(c) {
 		left, _ := filepath.Glob(filepath.Join(filepath.Dir(path), tempPattern(path))) // (the pattern is valid)
 		for _, f := range left {
 			errs = append(errs, remove(f))
@@ -211,16 +219,16 @@ func removeUnfinished(c *config.Config) error {
 func (s *Server) dropCacheFile(c *config.Config) error {
 	cacheSaveMu.Lock()
 	defer cacheSaveMu.Unlock()
-	_, missing := os.Lstat(cachePath(c))
-	errs := []error{removeUnfinished(c)}
-	for _, path := range savedFiles(c) {
+	_, missing := os.Lstat(s.cachePath(c))
+	errs := []error{s.removeUnfinished(c)}
+	for _, path := range s.savedFiles(c) {
 		errs = append(errs, remove(path))
 	}
 	err := errors.Join(errs...)
 	if err != nil {
 		s.Log.Warn("saved cache not removed: names that were looked up are still on disk", "err", err)
 	} else if missing == nil {
-		s.Log.Info("saved cache removed", "file", cachePath(c))
+		s.Log.Info("saved cache removed", "file", s.cachePath(c))
 	}
 	return err
 }

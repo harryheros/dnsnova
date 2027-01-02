@@ -88,7 +88,7 @@ func (s *Server) applyLocality(c *config.Config) {
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	u := &locality.Updater{
-		Dir: filepath.Join(c.Server.DataDir, "locality"), Sources: countrySources(c), HTTP: s.loc.http, Log: s.Log,
+		Dir: filepath.Join(s.effectiveDataDir(c), "locality"), Sources: countrySources(c), HTTP: s.loc.http, Log: s.Log,
 		Publish: func(t *locality.Countries) {
 			s.loc.countries.Store(t)
 			s.Log.Info("locality: country table loaded", "blocks", t.Len())
@@ -102,13 +102,15 @@ func (s *Server) applyLocality(c *config.Config) {
 // cache: zone names only.
 const zonesFile = "locality-zones.bin"
 
-func zonesPath(c *config.Config) string { return filepath.Join(c.Server.DataDir, zonesFile) }
+func (s *Server) zonesPath(c *config.Config) string {
+	return filepath.Join(s.effectiveDataDir(c), zonesFile)
+}
 
 func (s *Server) loadZones(c *config.Config) {
 	if !c.PersistCache() || !localityOn(c) {
 		return
 	}
-	f, err := os.Open(zonesPath(c))
+	f, err := os.Open(s.zonesPath(c))
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}
@@ -118,7 +120,7 @@ func (s *Server) loadZones(c *config.Config) {
 	}
 	defer f.Close()
 	if n, err := s.Rec.LoadZones(f); err != nil {
-		s.Log.Warn("locality: could not load the zones file; DNSNova will relearn which zones return location-dependent responses", "file", zonesPath(c), "err", err)
+		s.Log.Warn("locality: could not load the zones file; DNSNova will relearn which zones return location-dependent responses", "file", s.zonesPath(c), "err", err)
 	} else if n > 0 {
 		s.Log.Info("locality: zones whose answers vary remembered", "zones", n)
 	}

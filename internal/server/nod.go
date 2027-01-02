@@ -24,7 +24,7 @@ const nodEvery = 10 * time.Minute
 
 // applyNOD starts or stops the detector. Turned off, its file is deleted.
 func (s *Server) applyNOD(c *config.Config) {
-	path := filepath.Join(c.Server.DataDir, nodFile)
+	path := filepath.Join(s.effectiveDataDir(c), nodFile)
 	s.nodMu.Lock()
 	defer s.nodMu.Unlock()
 	if !c.NOD.Enabled {
@@ -104,7 +104,7 @@ func (s *Server) nodTick() {
 		s.nodMu.Unlock()
 		return
 	}
-	err := n.SaveFile(filepath.Join(st.cfg.Server.DataDir, nodFile))
+	err := n.SaveFile(filepath.Join(s.effectiveDataDir(st.cfg), nodFile))
 	s.nodMu.Unlock()
 	if err != nil {
 		s.Log.Warn("newly observed domains: state not saved", "err", err)

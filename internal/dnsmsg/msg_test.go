@@ -107,9 +107,6 @@ func TestNameHelpers(t *testing.T) {
 	if m.NameString(w) != "www.example.com." || m.NameString("") != "." {
 		t.Fatal(m.NameString(w))
 	}
-	if got := m.Labels(w); len(got) != 3 || got[1] != "example" {
-		t.Fatal(got)
-	}
 	if !bytes.Equal([]byte(w+"\x00"), dnstest.Wire("www.example.com")) {
 		t.Fatal("wire mismatch")
 	}

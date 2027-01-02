@@ -22,7 +22,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -678,18 +677,4 @@ func writeFile(path string, data []byte, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp.Name(), path)
-}
-
-// PublicIPs returns the addresses in list that a public CA can reach:
-// global unicast and not private.
-func PublicIPs(list []netip.Addr) []netip.Addr {
-	var out []netip.Addr
-	for _, a := range list {
-		a = a.Unmap()
-		if a.IsGlobalUnicast() && !a.IsPrivate() && !slices.Contains(out, a) {
-			out = append(out, a)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Less(out[j]) })
-	return out
 }

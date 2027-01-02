@@ -129,18 +129,15 @@ func TestZoneStaleDetection(t *testing.T) {
 		return 0
 	}
 
-	if z, i := listenZone("192.168.1.1:53"); z != "" || i != 0 {
-		t.Fatalf("IPv4 listenZone = (%q, %d)", z, i)
+	if _, z, i := resolveListenAddr("192.168.1.1:53"); z != "" || i != 0 {
+		t.Fatalf("IPv4 zone = (%q, %d)", z, i)
 	}
-	if z, i := listenZone("[2001:db8::1]:53"); z != "" || i != 0 {
-		t.Fatalf("global IPv6 listenZone = (%q, %d)", z, i)
+	if _, z, i := resolveListenAddr("[2001:db8::1]:53"); z != "" || i != 0 {
+		t.Fatalf("global IPv6 zone = (%q, %d)", z, i)
 	}
-	z, bound := listenZone("[fe80::1%vl-iot]:53")
-	if z != "vl-iot" || bound != 7 {
-		t.Fatalf("scoped listenZone = (%q, %d), want (vl-iot, 7)", z, bound)
-	}
-	if bindAddr, rz, ri := resolveListenAddr("[fe80::1%vl-iot]:53"); bindAddr != "[fe80::1%7]:53" || rz != "vl-iot" || ri != 7 {
-		t.Fatalf("resolveListenAddr = (%q, %q, %d), want ([fe80::1%%7]:53, vl-iot, 7)", bindAddr, rz, ri)
+	bindAddr, z, bound := resolveListenAddr("[fe80::1%vl-iot]:53")
+	if bindAddr != "[fe80::1%7]:53" || z != "vl-iot" || bound != 7 {
+		t.Fatalf("resolveListenAddr = (%q, %q, %d), want ([fe80::1%%7]:53, vl-iot, 7)", bindAddr, z, bound)
 	}
 	if got := withPort("[fe80::1%12]:0", 5353); got != "[fe80::1%12]:5353" {
 		t.Fatalf("withPort = %q, want [fe80::1%%12]:5353", got)

@@ -52,6 +52,10 @@ func New(s Spec, d *Dialer, tlsConf *tls.Config) (Upstream, error) {
 			IdleConnTimeout:     90 * time.Second,
 			TLSHandshakeTimeout: 5 * time.Second,
 			Proxy:               nil, // never send DNS through an HTTP proxy from the environment
+			// A connection that the line dropped (a new address, an outage)
+			// stays silent without an error, and only after about 250 failed
+			// queries would another be opened. Ask it after 5 s of silence.
+			HTTP2: &http.HTTP2Config{SendPingTimeout: 5 * time.Second, PingTimeout: 2 * time.Second},
 		}
 		return &dohUpstream{spec: s, tr: tr, client: &http.Client{Transport: tr, CheckRedirect: noRedirect}}, nil
 	case "h3":

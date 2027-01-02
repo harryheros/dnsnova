@@ -43,7 +43,7 @@ func FuzzParseCountries(f *testing.F) {
 	f.Add([]byte(registryFile))
 	f.Add([]byte("x|XA|ipv4|255.255.255.0|4294967295|1|allocated\nx|XA|ipv6|::|64|1|assigned\n"))
 	f.Fuzz(func(t *testing.T, data []byte) {
-		c, err := ParseCountries(bytes.NewReader(data))
+		c, err := parseCountries(bytes.NewReader(data))
 		if err != nil {
 			return
 		}

@@ -63,13 +63,12 @@ func TestForwardedReverseZone(t *testing.T) {
 }
 
 func TestForwardedAnswersCarryNoADAndNoSubnet(t *testing.T) {
-	r, _, _ := forwardTest(t)
 	// signed.test is answered with AD; under corp.test it must lose it.
 	s := settings()
 	office := dnstest.NewAuth()
 	s.Forward = NewForwards("x")
 	s.Forward.Add("test", dnstest.Exchanger{Auth: office})
-	r = New(s, failing{}, stats.New())
+	r := New(s, failing{}, stats.New())
 	p := dnstest.Parse(t, r.Resolve(dnstest.Query(1, "signed.test", m.TypeA, true, true), true).Resp)
 	if p.AN != 1 || p.AD() {
 		t.Fatalf("forwarded answer: an=%d ad=%v", p.AN, p.AD())

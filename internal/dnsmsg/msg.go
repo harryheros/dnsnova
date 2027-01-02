@@ -706,14 +706,6 @@ func SVCB(priority uint16, target string, params []SvcParam) []byte {
 	return b
 }
 
-// NoData builds an empty NOERROR response (the name exists, no records of
-// this type). AD is never set.
-func NoData(req []byte, q *Query) []byte {
-	b := ErrorResponse(req, q, RcodeNoError)
-	b[2] |= byte(FlagAA >> 8)
-	return b
-}
-
 // ResponseMinTTL returns the smallest TTL in the answer section, or for a
 // negative answer the TTL of the SOA in the authority section.
 func ResponseMinTTL(msg []byte) uint32 {
@@ -773,21 +765,6 @@ func NameString(name string) string {
 		i += l
 	}
 	return sb.String()
-}
-
-// Labels splits a wire-format name into its labels.
-func Labels(name string) []string {
-	var out []string
-	for i := 0; i < len(name); {
-		l := int(name[i])
-		i++
-		if i+l > len(name) {
-			break
-		}
-		out = append(out, name[i:i+l])
-		i += l
-	}
-	return out
 }
 
 // WireName converts dotted labels to a wire-format name without the final zero.

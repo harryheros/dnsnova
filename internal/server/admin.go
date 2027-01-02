@@ -40,7 +40,7 @@ type adminListener struct {
 
 func (s *Server) listenAdmin(addr string) (*adminListener, error) {
 	if s.admin == nil {
-		a, err := admin.New(s, s.state.Load().cfg.Server.DataDir, s.Log)
+		a, err := admin.New(s, s.effectiveDataDir(s.state.Load().cfg), s.Log)
 		if err != nil {
 			return nil, err
 		}
@@ -369,8 +369,10 @@ func (s *Server) Started() time.Time { return s.Stats.Started }
 // Snapshot implements admin.Backend.
 func (s *Server) Snapshot() *config.Snapshot { return s.snap.Load() }
 
-// ApplyConfig implements admin.Backend: write, apply, and put the previous
-// file back if applying fails (a port already in use, for example).
+// ApplyConfig implements admin.Backend: preflight, activate listeners and
+// runtime state, and only then replace the file on disk so a failed activation
+// or mid-activation crash never leaves an unaccepted candidate as the next
+// startup configuration.
 func (s *Server) ApplyConfig(src []byte, expected string) (*config.Snapshot, error) {
 	if s.cl.run.Role == "follower" {
 		return nil, config.ErrFollower
@@ -378,27 +380,27 @@ func (s *Server) ApplyConfig(src []byte, expected string) (*config.Snapshot, err
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	old := s.snap.Load()
-	snap, change, err := s.Store.Try(src, expected)
+	snap, err := s.Store.Validate(src, expected)
 	if err != nil {
 		return nil, err
-	}
-	undo := func() {
-		if err := change.Undo(old.Doc.Src); err != nil {
-			s.Log.Error("could not restore the previous configuration file", "err", err)
-		}
 	}
 	// A new address that is not on this machine is most likely a typo:
 	// refuse it here (from a file, it is bound anyway and answered once up).
 	if miss := missingListen(snap.Config, old.Config); len(miss) > 0 {
-		undo()
 		return nil, fmt.Errorf("%s: not an address of this machine", strings.Join(miss, ", "))
 	}
 	if err := s.Apply(snap); err != nil {
-		undo()
 		return nil, err
 	}
-	change.Keep()
-	return snap, nil
+	written, err := s.Store.Write(src, expected)
+	if err != nil {
+		if rerr := s.Apply(old); rerr != nil {
+			s.Store.MarkUnapplied()
+			s.Log.Error("could not roll back runtime state after config write failure", "err", rerr)
+		}
+		return nil, err
+	}
+	return written, nil
 }
 
 // ConfigHistory implements admin.Backend.

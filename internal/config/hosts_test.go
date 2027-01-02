@@ -16,7 +16,10 @@ func TestParseAndLoadHostsFiles(t *testing.T) {
 		"bad-ip ignored.lan",
 		"192.168.1.30 -invalid-.lan good.lan",
 	}, "\n")
-	recs := ParseHostsFile(strings.NewReader(raw))
+	recs, err := parseHostsFile(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(recs) != 5 {
 		t.Fatalf("expected 5 records, got %d: %+v", len(recs), recs)
 	}
@@ -25,7 +28,7 @@ func TestParseAndLoadHostsFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte(raw), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loaded := LoadHostsFiles([]string{p, filepath.Join(dir, "missing")})
+	loaded, _ := LoadHostsFilesReport([]string{p, filepath.Join(dir, "missing")})
 	if len(loaded) != 5 {
 		t.Fatalf("expected 5 loaded records, got %d", len(loaded))
 	}

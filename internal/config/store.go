@@ -118,13 +118,26 @@ func readFile(path string) ([]byte, os.FileInfo, error) {
 // store loaded or wrote. It checks size and time first and only hashes when
 // they differ, so it is cheap to call every few seconds.
 func (s *Store) Changed() bool {
+	return s.changed(false)
+}
+
+// ChangedForceHash hashes the file on disk even if size and modification time
+// match, catching same-size/same-timestamp replacements.
+func (s *Store) ChangedForceHash() bool {
+	return s.changed(true)
+}
+
+func (s *Store) changed(forceHash bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fi, err := os.Stat(s.Path)
 	if err != nil {
 		return false
 	}
-	if fi.Size() == s.size && fi.ModTime().Equal(s.modTime) {
+	if s.hash == "" {
+		return true
+	}
+	if !forceHash && fi.Size() == s.size && fi.ModTime().Equal(s.modTime) {
 		return false
 	}
 	src, _, err := readFile(s.Path)
@@ -134,58 +147,90 @@ func (s *Store) Changed() bool {
 	return HashOf(src) != s.hash
 }
 
+// DiskHash identifies a rejected edit without marking it as applied. Read
+// through the normal size limit and never retain configuration text in logs.
+func (s *Store) DiskHash() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	src, _, err := readFile(s.Path)
+	if err != nil {
+		return ""
+	}
+	return HashOf(src)
+}
+
+// MarkUnapplied clears the last-applied fingerprint so Changed reports true on
+// the next poll, allowing transient activation failures to retry without a new
+// file edit.
+func (s *Store) MarkUnapplied() {
+	s.mu.Lock()
+	s.hash, s.modTime, s.size = "", time.Time{}, 0
+	s.mu.Unlock()
+}
+
+// Validate parses and validates src and verifies that the on-disk file still
+// matches expectedHash, without modifying the file or history.
+func (s *Store) Validate(src []byte, expectedHash string) (*Snapshot, error) {
+	if len(src) > maxFileSize {
+		return nil, errors.New("the configuration would be larger than 1 MiB, more than is read at the next start")
+	}
+	cfg, doc, warns, err := Load(src)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, _, err := readFile(s.Path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err == nil && HashOf(cur) != expectedHash {
+		return nil, ErrConflict
+	}
+	return &Snapshot{Config: cfg, Doc: doc, Hash: HashOf(src), Warnings: warns}, nil
+}
+
 // Write replaces the file with src after validating it. expectedHash must be
 // the hash of the version the caller edited; if the file changed since then,
 // ErrConflict is returned and nothing is written. A file that is gone is
 // written again: the running server may hold the only copy of its settings.
 func (s *Store) Write(src []byte, expectedHash string) (*Snapshot, error) {
-	snap, change, err := s.Try(src, expectedHash)
-	if err != nil {
-		return nil, err
-	}
-	change.Keep()
-	return snap, nil
-}
-
-// Change is a file written by Try, until it is known whether it works.
-type Change struct {
-	s     *Store
-	hash  string // of the file written
-	saved string // the history file of the version it replaced, or ""
-}
-
-// Try is Write for a configuration that may turn out not to work: the caller
-// ends it with Keep or Undo. Until then no old version is removed, so that a
-// change that is refused leaves the history as it was.
-func (s *Store) Try(src []byte, expectedHash string) (*Snapshot, *Change, error) {
 	if len(src) > maxFileSize {
-		return nil, nil, errors.New("the configuration would be larger than 1 MiB, more than is read at the next start")
+		return nil, errors.New("the configuration would be larger than 1 MiB, more than is read at the next start")
 	}
 	cfg, doc, warns, err := Load(src)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	cur, _, err := readFile(s.Path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, nil, err
+		return nil, err
 	}
 	if err == nil && HashOf(cur) != expectedHash {
-		return nil, nil, ErrConflict
+		return nil, ErrConflict
 	}
-	change := &Change{s: s, hash: HashOf(src)}
+	saved := "" // the history file of the version being replaced
 	if err == nil {
-		if change.saved, err = s.saveHistory(cur); err != nil {
-			return nil, nil, fmt.Errorf("saving history: %w", err)
+		if saved, err = s.saveHistory(cur); err != nil {
+			return nil, fmt.Errorf("saving history: %w", err)
 		}
 	}
 	if err := s.replaceLocked(src); err != nil {
-		change.forget()
-		return nil, nil, err
+		if saved != "" {
+			os.Remove(saved)
+		}
+		return nil, err
 	}
-	return &Snapshot{Config: cfg, Doc: doc, Hash: s.hash, Warnings: warns}, change, nil
+	// Old versions go only now, so that a file that cannot be written leaves
+	// the history as it was.
+	list, _ := s.historyLocked()
+	for i := HistoryLimit; i < len(list); i++ {
+		os.Remove(filepath.Join(s.HistoryDir, list[i].Name))
+	}
+	return &Snapshot{Config: cfg, Doc: doc, Hash: s.hash, Warnings: warns}, nil
 }
 
 func (s *Store) replaceLocked(src []byte) error {
@@ -197,42 +242,6 @@ func (s *Store) replaceLocked(src []byte) error {
 		return err
 	}
 	s.hash, s.modTime, s.size = HashOf(src), fi.ModTime(), fi.Size()
-	return nil
-}
-
-// forget removes the replaced version from the history.
-func (c *Change) forget() {
-	if c.saved != "" {
-		os.Remove(c.saved)
-	}
-}
-
-// Keep ends a change that works: the versions past HistoryLimit go.
-func (c *Change) Keep() {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	list, _ := c.s.historyLocked()
-	for i := HistoryLimit; i < len(list); i++ {
-		os.Remove(filepath.Join(c.s.HistoryDir, list[i].Name))
-	}
-}
-
-// Undo ends a change that does not work: src, the configuration before it,
-// is the file again, and the history is as before.
-func (c *Change) Undo(src []byte) error {
-	c.s.mu.Lock()
-	defer c.s.mu.Unlock()
-	cur, _, err := readFile(c.s.Path)
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil && HashOf(cur) != c.hash {
-		return ErrConflict
-	}
-	if err := c.s.replaceLocked(src); err != nil {
-		return err
-	}
-	c.forget()
 	return nil
 }
 
@@ -396,14 +405,4 @@ func (s *Store) ClearHistory() (int, error) {
 		n++
 	}
 	return n, nil
-}
-
-// Restore makes a saved version current. The version being replaced is
-// itself kept in history, so a restore can be undone.
-func (s *Store) Restore(name, expectedHash string) (*Snapshot, error) {
-	src, err := s.ReadHistory(name)
-	if err != nil {
-		return nil, err
-	}
-	return s.Write(src, expectedHash)
 }

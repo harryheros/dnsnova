@@ -342,12 +342,6 @@ func (m *Mapper) Share(countries *atomic.Pointer[Countries], report *Report) {
 	m.countries, m.Report = countries, report
 }
 
-// SetCountries publishes a country table (nil: none yet).
-func (m *Mapper) SetCountries(c *Countries) { m.countries.Store(c) }
-
-// CountryTable returns the table in use, or nil.
-func (m *Mapper) CountryTable() *Countries { return m.countries.Load() }
-
 // View returns the view that serves a client at a.
 func (m *Mapper) View(a netip.Addr) int {
 	v, _, _ := m.Place(a)

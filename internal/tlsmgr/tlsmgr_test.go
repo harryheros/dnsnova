@@ -585,10 +585,6 @@ func TestReverseNames(t *testing.T) {
 	if !strings.HasPrefix(got, "1.0.0.0.0.0.0.0") || !strings.HasSuffix(got, "8.b.d.0.1.0.0.2.ip6.arpa") || strings.Count(got, ".") != 33 {
 		t.Fatal(got)
 	}
-	ips := PublicIPs([]netip.Addr{netip.MustParseAddr("10.0.0.1"), netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("::1"), netip.MustParseAddr("8.8.8.8")})
-	if len(ips) != 1 || ips[0].String() != "8.8.8.8" {
-		t.Fatal(ips)
-	}
 }
 
 func TestCertificateDownloadLag(t *testing.T) {

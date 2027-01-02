@@ -106,7 +106,7 @@ func (s *Server) gatherFacts(c *config.Config) hostFacts {
 			f.configMode = fi.Mode()
 		}
 	}
-	dir := filepath.Join(c.Server.DataDir, "secrets")
+	dir := filepath.Join(s.effectiveDataDir(c), "secrets")
 	if fi, err := os.Stat(dir); err == nil {
 		f.secrets[dir] = fi.Mode().Perm()
 		if ents, err := os.ReadDir(dir); err == nil {

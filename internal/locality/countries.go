@@ -191,17 +191,6 @@ func (b *countryBuilder) build() *Countries {
 	return &Countries{v4: merge(b.v4), v6: merge(b.v6)}
 }
 
-// ParseCountries reads registry files into a table (for tests and tools).
-func ParseCountries(files ...io.Reader) (*Countries, error) {
-	var b countryBuilder
-	for _, f := range files {
-		if _, err := b.parseDelegated(f); err != nil {
-			return nil, err
-		}
-	}
-	return b.build(), nil
-}
-
 // ---- keeping the table current ----
 
 // Updater downloads the registry files once a day, keeps a copy of each in

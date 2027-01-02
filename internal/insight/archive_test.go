@@ -68,6 +68,17 @@ func names(qs []Query) string {
 	return strings.Join(s, " ")
 }
 
+func TestArchiveSearchRejectsUnreadableDirectory(t *testing.T) {
+	a := NewArchive()
+	a.set.Dir = filepath.Join(t.TempDir(), "regular-file")
+	if err := os.WriteFile(a.set.Dir, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Search(context.Background(), ArchiveQuery{Limit: 1}); err == nil {
+		t.Fatal("listing failure reported as an empty search")
+	}
+}
+
 func TestArchiveWritesAndSearches(t *testing.T) {
 	a, dir, now, _ := testArchive(t, 7, true)
 	a.Add(q(now.get(), "mail.example", "NOERROR", "cache"), alice)
@@ -331,5 +342,27 @@ func TestArchiveLimitKeepsNewest(t *testing.T) {
 	}
 	if got := names(search(t, a, ArchiveQuery{Limit: 2})); got != "n5.example n4.example" {
 		t.Fatalf("%s", got)
+	}
+}
+
+func TestArchiveQueueCannotCrossReset(t *testing.T) {
+	for _, move := range []bool{false, true} {
+		a := NewArchive()
+		s := ArchiveSettings{Dir: t.TempDir(), Days: 2, FullIP: true}
+		a.Configure(s)
+		a.Add(q(time.Now(), "old.example", "NOERROR", "cache"), alice)
+		if move {
+			s.Dir = t.TempDir()
+		} else {
+			a.Configure(ArchiveSettings{Dir: s.Dir})
+		}
+		s.FullIP = false
+		a.Configure(s)
+		a.Add(q(time.Now(), "new.example", "NOERROR", "cache"), bob)
+		got := names(search(t, a, ArchiveQuery{}))
+		a.Configure(ArchiveSettings{Dir: s.Dir})
+		if got != "new.example" || a.pending.Load() != 0 {
+			t.Fatalf("move=%v, got %q, pending=%d", move, got, a.pending.Load())
+		}
 	}
 }

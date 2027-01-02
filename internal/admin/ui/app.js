@@ -200,6 +200,7 @@ class APIError extends Error {
 }
 
 async function api(method, path, body) {
+  const owner = state.session;
   const opt = { method, credentials: "same-origin", headers: {} };
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
@@ -216,9 +217,8 @@ async function api(method, path, body) {
   if (r.status !== 204) {
     try { data = await r.json(); } catch (e) { data = null; }
   }
-  if (r.status === 401 && state.session && !path.startsWith("/login")) {
-    state.session = null;
-    showLogin("Your session ended. Sign in again.");
+  if (r.status === 401 && owner && state.session === owner && !path.startsWith("/login")) {
+    endSession("Your session ended. Sign in again.");
     throw new APIError(401, data);
   }
   if (!r.ok) throw new APIError(r.status, data);
@@ -1075,12 +1075,29 @@ function topBar() {
   };
 }
 
-async function logout() {
+function endSession(note) {
+  stopTimer();
   if (state.shellTimer) clearInterval(state.shellTimer);
   state.shellTimer = null;
-  try { await api("POST", "/logout"); } catch (e) { /* ignore */ }
+  state.nav = (state.nav || 0) + 1;
+  state.settingsView = null;
+  window.onhashchange = null;
   state.session = null;
-  showLogin("You are signed out.");
+  showLogin(note);
+}
+
+async function logout() {
+  const owner = state.session;
+  if (!owner || state.signingOut === owner) return;
+  state.signingOut = owner;
+  try {
+    await api("POST", "/logout");
+    if (state.session === owner) endSession("You are signed out.");
+  } catch (e) {
+    if (state.session === owner) toast("Sign-out unconfirmed. Retry before leaving this device. " + e.message, "err");
+  } finally {
+    if (state.signingOut === owner) state.signingOut = null;
+  }
 }
 
 // "/" jumps to any page or setting.
@@ -2573,7 +2590,7 @@ function archiveView(box, ar, files) {
   };
   const load = async () => {
     const my = ++seq;
-    note.textContent = "Searching…";
+    resetResults();
     try {
       const qs = new URLSearchParams({ limit: "500", name: name.value, client: client.value, result: result.value, day: day.value });
       const r = await api("GET", "/querylog/archive?" + qs);
@@ -2586,7 +2603,13 @@ function archiveView(box, ar, files) {
     } catch (e) { if (my === seq && e.status !== 401) { note.textContent = ""; fill(table, errorBox(e)); } }
   };
   let deb;
-  const later = () => { clearTimeout(deb); deb = setTimeout(load, 350); };
+  const resetResults = () => {
+    shown = [];
+    copyBtn.disabled = saveBtn.disabled = true;
+    fill(table);
+    note.textContent = "Searching…";
+  };
+  const later = () => { ++seq; resetResults(); clearTimeout(deb); deb = setTimeout(load, 350); };
   name.addEventListener("input", later);
   client.addEventListener("input", later);
   result.addEventListener("change", load);
@@ -2602,7 +2625,7 @@ function liveLogView(main, nav = state.nav) {
   // The table changes only when there are new queries, and not while it
   // is being read: with Pause, or while text in it is selected, new queries
   // wait behind a button instead of moving the rows.
-  let st = null, shown = [], pending = null, paused = false;
+  let st = null, shown = [], pending = null, paused = false, hadError = false, idleTicks = 0;
   const pauseBtn = h("button", { type: "button", class: "btn small", "aria-pressed": "false", title: "Stop adding new queries while you read or copy", onclick: () => setPaused(!paused) }, "Pause");
   const newBtn = h("button", { type: "button", class: "btn small primary", hidden: true, onclick: () => { setPaused(false); load(true); } });
   const copyBtn = h("button", { type: "button", class: "btn small", disabled: true, title: "Copy the queries shown, tab-separated, for a message or a spreadsheet", onclick: () => copy(qlTSV(shown), `${fmt.int(shown.length)} queries`) }, "Copy");
@@ -2675,7 +2698,16 @@ function liveLogView(main, nav = state.nav) {
       }, "Start capture")));
   };
   const stop = async () => {
-    try { await api("DELETE", "/querylog"); toast("Live capture stopped and its queries deleted"); load(true); } catch (e) { toast(e.message, "err"); }
+    try {
+      await api("DELETE", "/querylog");
+      shown = [];
+      pending = null;
+      newBtn.hidden = true;
+      copyBtn.disabled = saveBtn.disabled = true;
+      fill(table, h("p", { class: "empty small", style: { margin: 0 } }, "No captured queries."));
+      toast("Live capture stopped and its queries deleted");
+      load(true);
+    } catch (e) { toast(e.message, "err"); }
   };
   // load fetches the newest queries; force shows them even while held. A
   // reply to an earlier request (an older filter) is dropped.
@@ -2686,11 +2718,13 @@ function liveLogView(main, nav = state.nav) {
       const r = await api("GET", "/querylog?limit=500&q=" + encodeURIComponent(filter.value));
       if (my !== seq || nav !== state.nav) return;
       const was = st && st.on;
+      const wasErr = hadError;
+      hadError = false;
       st = r.state;
-      if (!head.childNodes.length || was !== st.on) { drawHead(); showNote(); }
+      if (!head.childNodes.length || was !== st.on || wasErr) { drawHead(); showNote(); }
       const e = r.entries;
-      if (!force && e.length === shown.length && keyOf(e[0]) === keyOf(shown[0]) && keyOf(e[e.length - 1]) === keyOf(shown[shown.length - 1])) return; // nothing new
-      if (!force && shown.length && (paused || reading())) {
+      if (!force && !wasErr && e.length === shown.length && keyOf(e[0]) === keyOf(shown[0]) && keyOf(e[e.length - 1]) === keyOf(shown[shown.length - 1])) return; // nothing new
+      if (!force && !wasErr && shown.length && (paused || reading())) {
         pending = e;
         const at = e.findIndex((q) => keyOf(q) === keyOf(shown[0]));
         const n = at < 0 ? e.length : at;
@@ -2703,12 +2737,19 @@ function liveLogView(main, nav = state.nav) {
         return;
       }
       render(e);
-    } catch (e) { if (e.status !== 401) fill(table, errorBox(e)); }
+    } catch (e) {
+      if (my !== seq || nav !== state.nav) return;
+      hadError = true;
+      if (e.status !== 401) fill(table, errorBox(e));
+    }
   };
   let deb;
   filter.addEventListener("input", () => { clearTimeout(deb); deb = setTimeout(() => load(true), 250); });
   load(true);
-  pageTimer(() => { if (st && st.on) load(false); }, 5000, nav);
+  pageTimer(() => {
+    if (st && st.on) { idleTicks = 0; load(false); return; }
+    if (++idleTicks >= 3) { idleTicks = 0; load(false); }
+  }, 5000, nav);
 }
 
 // ---------- clients ----------
@@ -3111,7 +3152,7 @@ async function settingsPage(main, id) {
   const cur = Object.fromEntries(cfg.settings.map((x) => [x.key, x.value]));
   // forced: fields shown on request (a search result, a link) although
   // other settings make them have no effect; they stay shown, with a note
-  const form = { hash: cfg.hash, cur, val: { ...cur }, rows: {}, problems: {}, forced: new Set() };
+  const form = { hash: cfg.hash, cur, val: { ...cur }, rows: {}, problems: {}, invalid: {}, forced: new Set() };
   const follower = state.cluster && state.cluster.role === "follower";
   const parts = [];
   if (page.certificate) parts.push(await certificateCard());
@@ -3174,24 +3215,34 @@ async function settingsPage(main, id) {
   };
   const changed = () => changedValues(form.cur, form.val);
   const drawReview = async () => {
+    const seq = ++previewSeq;
     const set = changed();
     const n = Object.keys(set).length;
-    const discard = h("button", { type: "button", class: "btn", disabled: !n, onclick: () => { form.val = { ...form.cur }; form.problems = {}; Object.values(form.rows).forEach((r) => r.row.reset()); refresh(); } }, "Discard");
+    const inv = form.invalid || {};
+    const invKeys = Object.keys(inv);
+    const hasDraft = n > 0 || invKeys.length > 0;
+    const discard = h("button", { type: "button", class: "btn", disabled: !hasDraft, onclick: () => { form.val = { ...form.cur }; form.problems = {}; if (form.invalid) form.invalid = {}; Object.values(form.rows).forEach((r) => r.row.reset()); refresh(); } }, "Discard");
     // while the preview is checked the button says so instead of looking
     // faded, which read as "cannot be pressed"
     const apply = h("button", { type: "button", class: "btn primary busy", disabled: true }, "Checking…");
     const list = h("div");
-    review.className = "review" + (n ? " dirty" : "");
-    review.hidden = !n;
-    fill(review, h("div", { class: "head" }, h("h2", null, n ? `${n} change${n === 1 ? "" : "s"} to apply` : "No unsaved changes"), discard, apply), list,
+    review.className = "review" + (hasDraft ? " dirty" : "");
+    review.hidden = !hasDraft;
+    fill(review, h("div", { class: "head" }, h("h2", null, invKeys.length ? "Fix invalid inputs before applying" : n ? `${n} change${n === 1 ? "" : "s"} to apply` : "No unsaved changes"), discard, apply), list,
       h("div", { class: "small muted" }, "Applies without a restart. The previous settings are kept in Admin › Configuration history."));
+    if (invKeys.length) {
+      setProblems(Object.fromEntries(invKeys.map((k) => [k, [inv[k]]])));
+      apply.classList.remove("busy");
+      apply.textContent = "Apply";
+      apply.title = "Fix the problems shown first";
+      return;
+    }
     if (!n) { setProblems({}); return; }
-    const seq = ++previewSeq;
     await new Promise((r) => setTimeout(r, 250)); // typing: check once it pauses
-    if (seq !== previewSeq) return;
+    if (!current() || seq !== previewSeq) return;
     try {
       const p = await api("POST", "/config/preview", { hash: form.hash, set });
-      if (seq !== previewSeq) return;
+      if (!current() || seq !== previewSeq) return;
       setProblems({});
       const m = p.changes.length;
       review.querySelector("h2").textContent = `${m} change${m === 1 ? "" : "s"} to apply`;
@@ -3206,12 +3257,13 @@ async function settingsPage(main, id) {
           const r = await api("PATCH", "/config", { hash: form.hash, set });
           toast(`Saved ${r.changes.length} change${r.changes.length === 1 ? "" : "s"}`);
           if (!current()) return; // saved; the page now open is another
-          if (JSON.stringify(changed()) === JSON.stringify(set)) return state.reloadPage();
-          // edited while it was applied: what was applied is now current,
-          // the later edits stay as unsaved changes
+          if (JSON.stringify(changed()) === JSON.stringify(set) && !(file && file.dirty())) return state.reloadPage();
+          // edited while it was applied (or raw file editor has unsaved text):
+          // what was applied is now current, later edits stay unsaved
           form.cur = { ...form.cur, ...set };
           form.hash = r.hash;
           refresh();
+          if (file && file.dirty()) toast("Saved settings. Your unsaved edits in the configuration file editor were kept.");
         } catch (e) {
           if (!current()) return toast(e.message, "err");
           showApplyError(e, list);
@@ -3219,7 +3271,7 @@ async function settingsPage(main, id) {
         }
       };
     } catch (e) {
-      if (seq !== previewSeq) return;
+      if (!current() || seq !== previewSeq) return;
       apply.classList.remove("busy");
       apply.textContent = "Apply";
       apply.title = "Fix the problems shown first";
@@ -3270,7 +3322,13 @@ async function settingsPage(main, id) {
   };
   if (state.focusKey) focusOn(state.focusKey);
   state.focusKey = null;
-  state.settingsView = { route: here, title: page.title, focus: focusOn, dirty: () => Object.keys(changed()).length + (file && file.dirty() ? 1 : 0) };
+  state.settingsView = {
+    route: here,
+    title: page.title,
+    focus: focusOn,
+    formDirty: () => Object.keys(changed()).length + Object.keys(form.invalid || {}).length,
+    dirty: () => Object.keys(changed()).length + Object.keys(form.invalid || {}).length + (file && file.dirty() ? 1 : 0),
+  };
 }
 
 // advSummary names the settings folded under "Advanced", with their values
@@ -3375,11 +3433,29 @@ function fieldRow(f, form, onchange) {
       };
       sel.addEventListener("change", () => {
         custom = sel.value === "custom";
-        if (custom) { draw(); num.focus(); } else set(Number(sel.value));
+        if (custom) {
+          draw();
+          if (!/^\d+$/.test(num.value)) {
+            if (form.invalid) form.invalid[f.key] = "Enter a whole number of days (0 or more).";
+            onchange();
+          }
+          num.focus();
+        } else {
+          if (form.invalid) delete form.invalid[f.key];
+          set(Number(sel.value));
+        }
       });
-      num.addEventListener("input", () => { if (/^\d+$/.test(num.value)) set(Number(num.value)); });
+      num.addEventListener("input", () => {
+        if (/^\d+$/.test(num.value)) {
+          if (form.invalid) delete form.invalid[f.key];
+          set(Number(num.value));
+        } else {
+          if (form.invalid) form.invalid[f.key] = "Enter a whole number of days (0 or more).";
+          onchange();
+        }
+      });
       sync = draw;
-      reset = () => { custom = daysChoice(form.val[f.key], f.choices) === "custom"; draw(); };
+      reset = () => { if (form.invalid) delete form.invalid[f.key]; custom = daysChoice(form.val[f.key], f.choices) === "custom"; draw(); };
       draw();
       ctl = h("div", { style: { display: "flex", flexDirection: "column", gap: "6px", width: "100%" } }, sel, own);
       break;
@@ -3467,8 +3543,17 @@ function fieldRow(f, form, onchange) {
     }
     case "number": {
       ctl = h("input", { type: "number", id, value: v, step: "any", inputmode: "decimal" });
-      ctl.addEventListener("input", () => { if (ctl.value !== "" && !isNaN(Number(ctl.value))) set(Number(ctl.value)); });
-      reset = () => { ctl.value = form.val[f.key]; };
+      ctl.addEventListener("input", () => {
+        const raw = ctl.value.trim();
+        if (raw !== "" && Number.isFinite(Number(raw))) {
+          if (form.invalid) delete form.invalid[f.key];
+          set(Number(raw));
+        } else {
+          if (form.invalid) form.invalid[f.key] = "Enter a valid number.";
+          onchange();
+        }
+      });
+      reset = () => { if (form.invalid) delete form.invalid[f.key]; ctl.value = form.val[f.key]; };
       break;
     }
     default: {
@@ -3959,6 +4044,7 @@ function historyCard() {
                 const r = await api("GET", "/config/history/" + encodeURIComponent(v.name));
                 const restore = h("button", {
                   type: "button", class: "btn small primary", onclick: async () => {
+                    if (state.settingsView && state.settingsView.dirty() && !confirm("Restore this configuration version and discard your unsaved edits on this page?")) return;
                     try {
                       await api("POST", "/config/history/" + encodeURIComponent(v.name) + "/restore", { hash: r.hash });
                       toast("Restored the version from " + fmt.time(v.saved, "full"));
@@ -3988,13 +4074,30 @@ function fileCard(hash) {
   const nav = state.nav;
   const ta = h("textarea", { class: "file", spellcheck: "false", "aria-label": "Configuration file" });
   const out = h("div");
-  let base = hash, loaded = null;
+  let base = hash, loaded = null, busy = false;
+  const check = h("button", { type: "button", class: "btn", onclick: () => send(true) }, "Check");
+  const save = h("button", { type: "button", class: "btn primary", onclick: () => send(false) }, "Save");
+  const lock = (on) => {
+    busy = on;
+    ta.readOnly = check.disabled = save.disabled = on || loaded === null;
+  };
+  lock(false);
+  ta.addEventListener("input", () => fill(out));
   const load = async () => {
-    const r = await api("GET", "/config/file");
-    ta.value = loaded = r.content;
-    base = r.hash;
+    if (busy) return;
+    lock(true);
+    try {
+      const r = await api("GET", "/config/file");
+      ta.value = loaded = r.content;
+      base = r.hash;
+      fill(out);
+    } catch (e) { fill(out, errorBox(e)); }
+    finally { lock(false); }
   };
   const send = async (preview) => {
+    if (busy || loaded === null) return;
+    if (!preview && state.settingsView && state.settingsView.formDirty && state.settingsView.formDirty() && !confirm("Save the configuration file and discard your unsaved changes in the settings form above?")) return;
+    lock(true);
     try {
       const r = await api("PUT", "/config/file", { hash: base, content: ta.value, preview });
       if (preview) {
@@ -4005,13 +4108,13 @@ function fileCard(hash) {
         state.reloadPage(nav);
       }
     } catch (e) {
-      fill(out, e.status === 409 && e.data.follower ? followerNote() : e.status === 409 ? h("p", { class: "notice warn" }, "The file was changed elsewhere. ", h("button", { type: "button", class: "btn small", onclick: () => load().then(() => fill(out, )) }, "Load the current file")) : problemsBox(e));
-    }
+      fill(out, e.status === 409 && e.data.follower ? followerNote() : e.status === 409 ? h("p", { class: "notice warn" }, "The file was changed elsewhere. ", h("button", { type: "button", class: "btn small", onclick: () => load() }, "Load the current file")) : problemsBox(e));
+    } finally { lock(false); }
   };
-  const det = h("details", { ontoggle: () => { if (det.open && !ta.value) load().catch((e) => fill(out, errorBox(e))); } },
+  const det = h("details", { ontoggle: () => { if (det.open && loaded === null) load(); } },
     h("summary", null, "Show the file"),
     h("div", { style: { display: "flex", flexDirection: "column", gap: "10px", marginTop: "10px" } }, ta,
-      h("div", { class: "row" }, h("button", { type: "button", class: "btn", onclick: () => send(true) }, "Check"), h("button", { type: "button", class: "btn primary", onclick: () => send(false) }, "Save")), out));
+      h("div", { class: "row" }, check, save), out));
   const card = h("section", { class: "card", "aria-label": "Edit the configuration file", "data-focus": "file" }, h("h2", null, "Edit the configuration file"),
     h("p", { class: "muted small", style: { margin: 0 } }, "The whole file, comments included. Every setting is explained in dnsnova.example.toml."), det);
   // edited and not saved: counted with the page's unsaved changes

@@ -233,6 +233,93 @@ func TestDoHAndBootstrap(t *testing.T) {
 	}
 }
 
+// TestDoHLeavesADeadConnection: after an outage or a new address, the open
+// connection stays silent for good while new ones work. DNS over HTTPS must
+// open one within seconds, not after hundreds of failed queries.
+func TestDoHLeavesADeadConnection(t *testing.T) {
+	auth := dnstest.NewAuth()
+	ts := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ProtoMajor != 2 {
+			t.Errorf("%s, want HTTP/2", r.Proto)
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/dns-message")
+		w.Write(auth.Answer(body, false))
+	}))
+	ts.EnableHTTP2 = true
+	ts.StartTLS()
+	defer ts.Close()
+
+	// the line: once cut, it loses everything on the connections it had
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var opened, cut atomic.Int32
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			s, err := net.Dial("tcp", ts.Listener.Addr().String())
+			if err != nil {
+				c.Close()
+				continue
+			}
+			id := opened.Add(1)
+			carry := func(to, from net.Conn) {
+				defer to.Close()
+				buf := make([]byte, 4096)
+				for {
+					n, err := from.Read(buf)
+					if err != nil {
+						return
+					}
+					if id > cut.Load() {
+						to.Write(buf[:n])
+					}
+				}
+			}
+			go carry(s, c)
+			go carry(c, s)
+		}
+	}()
+
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	s, err := ParseSpec("https://example.com:" + port + "/dns-query#127.0.0.1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := New(s, NewDialer(nil), ts.Client().Transport.(*http.Transport).TLSClientConfig)
+	defer u.Close()
+	ask := func(timeout time.Duration) error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		_, err := u.Exchange(ctx, m.BuildUpstreamQuery(&m.Query{Name: m.WireName("doh", "test"), Type: 1, Class: 1}, nil))
+		return err
+	}
+	for range 2 {
+		if err := ask(3 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := opened.Load(); n != 1 {
+		t.Fatalf("%d connections for two queries, want 1", n)
+	}
+	cut.Store(1)
+	start := time.Now()
+	for err = ask(500 * time.Millisecond); err != nil; err = ask(500 * time.Millisecond) {
+		if time.Since(start) > 15*time.Second {
+			t.Fatalf("still no answer %s after the line was cut: %v", time.Since(start).Round(time.Second), err)
+		}
+	}
+	if n := opened.Load(); n != 2 {
+		t.Fatalf("%d connections, want one new one", n)
+	}
+}
+
 // TestDoHDoesNotFollowRedirects: a DoH upstream that answers with a
 // redirect is an error; the query is not sent on to wherever it points.
 func TestDoHDoesNotFollowRedirects(t *testing.T) {

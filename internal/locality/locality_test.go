@@ -3,6 +3,7 @@ package locality
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -152,7 +153,7 @@ apnic|XA|asn|64500|1|20100101|allocated|A4
 `
 
 func TestCountriesLookup(t *testing.T) {
-	c, err := ParseCountries(strings.NewReader(registryFile), strings.NewReader(
+	c, err := parseCountries(strings.NewReader(registryFile), strings.NewReader(
 		"ripencc|XC|ipv4|198.51.101.128|128|20100101|allocated|R1\n"))
 	if err != nil {
 		t.Fatal(err)
@@ -195,11 +196,11 @@ func TestMapperNetworkWinsOverCountry(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewMapper(exits)
-	c, _ := ParseCountries(strings.NewReader(registryFile))
+	c, _ := parseCountries(strings.NewReader(registryFile))
 	if got := m.View(netip.MustParseAddr("203.0.113.5")); got != 0 {
 		t.Fatalf("no country table yet: view %d, want 0 (the server)", got)
 	}
-	m.SetCountries(c)
+	m.countries.Store(c)
 	for addr, want := range map[string]int{
 		"203.0.113.5":   1, // XA
 		"203.0.113.200": 2, // a network of office, inside XA
@@ -331,4 +332,15 @@ func TestUpdaterKeepsTheCopyInUse(t *testing.T) {
 		t.Fatal("stored copy not published at start")
 	}
 	cancel()
+}
+
+// parseCountries reads registry files into a table.
+func parseCountries(files ...io.Reader) (*Countries, error) {
+	var b countryBuilder
+	for _, f := range files {
+		if _, err := b.parseDelegated(f); err != nil {
+			return nil, err
+		}
+	}
+	return b.build(), nil
 }

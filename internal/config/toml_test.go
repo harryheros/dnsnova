@@ -49,7 +49,7 @@ func TestParseValues(t *testing.T) {
 	if e := d.Lookup("upstream", "enabled"); !e.Value.Bool {
 		t.Fatal("bool")
 	}
-	if !d.HasTable("server.doh") {
+	if d.tables["server.doh"] == nil {
 		t.Fatal("dotted table")
 	}
 }

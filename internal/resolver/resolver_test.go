@@ -473,3 +473,22 @@ func FuzzAnalyze(f *testing.F) {
 		}
 	})
 }
+
+func TestUnlimitedReleaseCannotConsumeNewZoneSlot(t *testing.T) {
+	var z zoneLimiter
+	old, _ := z.acquire("example", 0)
+	current, ok := z.acquire("example", 1)
+	if !ok {
+		t.Fatal("first counted request refused")
+	}
+	old()
+	if _, ok := z.acquire("example", 1); ok {
+		t.Fatal("unlimited request released someone else's slot")
+	}
+	current()
+	next, ok := z.acquire("example", 1)
+	if !ok {
+		t.Fatal("slot not returned")
+	}
+	next()
+}

@@ -56,26 +56,35 @@ type ArchiveSettings struct {
 	FullIP bool   // keep whole client addresses
 }
 
+type queuedQuery struct {
+	query Query
+	epoch uint64
+}
+
 // Archive writes queries to disk. Safe for concurrent use.
 type Archive struct {
 	// Log, when set, is told of files that could not be deleted.
 	Log *slog.Logger
 
-	mu      sync.Mutex // set, w, f, day
-	set     ArchiveSettings
-	ch      chan Query
-	w       *bufio.Writer
-	f       *os.File
-	day     string
-	on      atomic.Bool
-	full    atomic.Bool  // set.FullIP, read on every query
-	cmu     sync.Mutex   // one compression at a time
-	pending atomic.Int64 // queued and not yet written
-	dropped atomic.Uint64
-	written atomic.Uint64
-	errs    atomic.Uint64
-	lastErr atomic.Pointer[string]
-	now     func() time.Time
+	mu        sync.Mutex // set, w, f, day
+	set       ArchiveSettings
+	ch        chan queuedQuery
+	epoch     atomic.Uint64
+	w         *bufio.Writer
+	f         *os.File
+	day       string
+	on        atomic.Bool
+	full      atomic.Bool  // set.FullIP, read on every query
+	cmu       sync.RWMutex // compression takes Lock; searches take RLock
+	searchSem chan struct{}
+	pending   atomic.Int64 // queued and not yet written
+	dropped   atomic.Uint64
+	retired   atomic.Uint64
+	written   atomic.Uint64
+	errs      atomic.Uint64
+	lastErr   atomic.Pointer[string]
+	sweepErr  string // guarded by mu
+	now       func() time.Time
 	// fullLast: the last day written with whole client addresses ("" for
 	// none), once known (fullKnown); a scan of the files finds it when the
 	// marker is missing (scanning: the directory being scanned)
@@ -91,7 +100,12 @@ type Archive struct {
 
 // NewArchive returns a stopped archive; Configure turns it on.
 func NewArchive() *Archive {
-	return &Archive{ch: make(chan Query, archiveQueue), now: time.Now, scanKick: make(chan struct{}, 1)}
+	return &Archive{
+		ch:        make(chan queuedQuery, archiveQueue),
+		now:       time.Now,
+		scanKick:  make(chan struct{}, 1),
+		searchSem: make(chan struct{}, 8),
+	}
 }
 
 // Run writes queued queries until ctx is done, flushing every second and
@@ -119,7 +133,7 @@ func (a *Archive) Run(ctx context.Context) {
 				testHookWriterTook()
 			}
 			a.mu.Lock()
-			a.writeLocked(q)
+			a.consumeLocked(q)
 			a.pending.Add(-1)
 			a.mu.Unlock()
 		case <-flush.C:
@@ -141,28 +155,48 @@ var testHookWriterTook, testHookDrainUnlocked func()
 // drain writes everything queued so far, including a record the writer
 // has taken but not yet written (for at most a second).
 func (a *Archive) drain() {
+	a.drainCtx(context.Background())
+}
+
+// drainCtx drains at most the records queued when called, stopping early if
+// ctx is canceled or the 1s bound expires so sustained write pressure cannot
+// starve callers.
+func (a *Archive) drainCtx(ctx context.Context) {
 	deadline := time.Now().Add(time.Second)
+	budget := a.pending.Load()
+	if budget < 0 {
+		budget = 0
+	}
+	drained := int64(0)
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		a.mu.Lock()
-		for empty := false; !empty; {
+		for drained < budget || budget == 0 {
 			select {
 			case q := <-a.ch:
-				a.writeLocked(q)
+				a.consumeLocked(q)
 				a.pending.Add(-1)
+				drained++
+				if budget == 0 && drained >= 1024 {
+					goto flushed
+				}
 			default:
-				empty = true
+				goto flushed
 			}
 		}
+	flushed:
 		a.flushLocked()
 		// Checked before letting go of the lock: the writer may have written a
 		// record it had taken (it lowers pending under the lock) after this
 		// flush otherwise, and that record would stay in the buffer.
-		done := a.pending.Load() <= 0
+		done := a.pending.Load() <= 0 || (budget > 0 && drained >= budget)
 		a.mu.Unlock()
 		if testHookDrainUnlocked != nil {
 			testHookDrainUnlocked()
 		}
-		if done || time.Now().After(deadline) {
+		if done || ctx.Err() != nil || time.Now().After(deadline) {
 			return
 		}
 		time.Sleep(time.Millisecond)
@@ -174,7 +208,8 @@ func (a *Archive) drain() {
 func (a *Archive) Configure(s ArchiveSettings) {
 	a.mu.Lock()
 	wasFull := a.on.Load() && a.set.FullIP
-	if s.Dir != a.set.Dir || s.Days <= 0 {
+	moved := s.Dir != a.set.Dir
+	if moved || s.Days <= 0 {
 		a.closeLocked()
 		a.fullLast, a.fullKnown, a.scanErr = "", false, ""
 	}
@@ -182,6 +217,9 @@ func (a *Archive) Configure(s ArchiveSettings) {
 	a.full.Store(s.FullIP)
 	on := s.Days > 0 && s.Dir != ""
 	a.on.Store(on)
+	if !on || moved {
+		a.epoch.Add(1)
+	}
 	scan := false
 	if on {
 		if !a.fullKnown && a.scanning != s.Dir && a.scanWant != s.Dir {
@@ -362,6 +400,7 @@ func (a *Archive) On() bool { return a.on.Load() }
 // Add queues one query. ip is the client's address; it is shortened
 // unless whole addresses are kept.
 func (a *Archive) Add(q Query, ip netip.Addr) {
+	epoch := a.epoch.Load()
 	if !a.on.Load() {
 		return
 	}
@@ -372,11 +411,20 @@ func (a *Archive) Add(q Query, ip netip.Addr) {
 	}
 	a.pending.Add(1)
 	select {
-	case a.ch <- q:
+	case a.ch <- queuedQuery{query: q, epoch: epoch}:
 	default:
 		a.pending.Add(-1)
 		a.dropped.Add(1)
 	}
+}
+
+// Recheck under mu, including records already taken by the writer.
+func (a *Archive) consumeLocked(item queuedQuery) {
+	if item.epoch != a.epoch.Load() {
+		a.retired.Add(1)
+		return
+	}
+	a.writeLocked(item.query)
 }
 
 // writeLocked appends q to the file of its day, opening (and finishing
@@ -563,11 +611,29 @@ func (a *Archive) sweep() error {
 	if !on {
 		remove(fullMarker)
 		os.Remove(s.Dir) // only if empty
-		return errors.Join(errs...)
+		joined := errors.Join(errs...)
+		a.mu.Lock()
+		if a.set.Dir == s.Dir {
+			if joined != nil {
+				a.sweepErr = joined.Error()
+			} else {
+				a.sweepErr = ""
+			}
+		}
+		a.mu.Unlock()
+		return joined
 	}
 	// the last file with whole addresses deleted: none are on disk now
+	joined := errors.Join(errs...)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.set.Dir == s.Dir {
+		if joined != nil {
+			a.sweepErr = joined.Error()
+		} else {
+			a.sweepErr = ""
+		}
+	}
 	if a.set.Dir == s.Dir && !a.fullKnown && a.scanning == "" && a.scanWant == "" {
 		a.scanWant = s.Dir // a scan that failed: tried again
 		select {
@@ -579,12 +645,17 @@ func (a *Archive) sweep() error {
 		a.fullLast = ""
 		writeMarker(s.Dir, "")
 	}
-	return errors.Join(errs...)
+	return joined
 }
 
 // hasDayLocked reports whether a file of day or an earlier one is on disk.
+// If the directory cannot be read, it returns true conservatively so historical
+// full-IP presence is not cleared without evidence.
 func (a *Archive) hasDayLocked(day string) bool {
-	files, _ := a.files(a.set.Dir)
+	files, err := a.files(a.set.Dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
 	for _, f := range files {
 		if f.Day <= day {
 			return true
@@ -629,7 +700,10 @@ func (a *Archive) files(dir string) ([]ArchiveFile, error) {
 		}
 		info, err := e.Info()
 		if err != nil {
-			continue
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return out, err
 		}
 		out = append(out, ArchiveFile{Name: e.Name(), Day: day, Size: info.Size(), Gzip: gz})
 	}
@@ -690,7 +764,7 @@ type ArchiveState struct {
 // State describes the archive now.
 func (a *Archive) State() ArchiveState {
 	a.mu.Lock()
-	s, last, known, scanErr := a.set, a.fullLast, a.fullKnown, a.scanErr
+	s, last, known, scanErr, sweepErr := a.set, a.fullLast, a.fullKnown, a.scanErr, a.sweepErr
 	a.mu.Unlock()
 	st := ArchiveState{On: a.on.Load(), Days: s.Days, FullIP: s.FullIP && a.on.Load(),
 		Written: a.written.Load(), Dropped: a.dropped.Load(), Errors: a.errs.Load()}
@@ -698,22 +772,29 @@ func (a *Archive) State() ArchiveState {
 	if p := a.lastErr.Load(); p != nil {
 		st.LastErr = *p
 	}
+	if st.LastErr == "" && sweepErr != "" {
+		st.LastErr = sweepErr
+	}
 	for _, f := range a.Files() {
 		st.Bytes += f.Size
 		st.Files++
-		if st.On && !st.FullIP && last != "" && f.Day <= last {
+		if !st.FullIP && last != "" && f.Day <= last {
 			st.FullIPOnDisk = true
 		}
 	}
-	if st.FullIPOnDisk && !st.FullIP {
+	if st.FullIPOnDisk && !st.FullIP && st.On {
 		if d, err := time.Parse(time.DateOnly, last); err == nil {
 			st.FullIPUntil = d.AddDate(0, 0, s.Days).Format(time.DateOnly)
 		}
 	}
-	if st.On && !st.FullIP && !known && st.Files > 0 {
-		st.FullIPCheck = "checking"
-		if scanErr != "" {
+	if !st.FullIP && st.Files > 0 {
+		if !st.On && sweepErr != "" {
 			st.FullIPCheck = "failed"
+		} else if st.On && !known {
+			st.FullIPCheck = "checking"
+			if scanErr != "" {
+				st.FullIPCheck = "failed"
+			}
 		}
 	}
 	return st
@@ -739,14 +820,29 @@ var ErrSearchTimeout = errors.New("the search took too long; narrow it to one da
 func (a *Archive) Search(ctx context.Context, q ArchiveQuery) ([]Query, error) {
 	q.Name = strings.ToLower(strings.TrimSpace(q.Name))
 	q.Client = strings.TrimSpace(q.Client)
-	a.drain()
-	// No compression meanwhile: while one runs, a day is in two files.
-	a.cmu.Lock()
-	defer a.cmu.Unlock()
+	if a.searchSem != nil {
+		select {
+		case a.searchSem <- struct{}{}:
+			defer func() { <-a.searchSem }()
+		case <-ctx.Done():
+			return nil, ErrSearchTimeout
+		}
+	}
+	a.drainCtx(ctx)
+	if ctx.Err() != nil {
+		return nil, ErrSearchTimeout
+	}
+	// Concurrent searches share RLock while excluding compression, so a day
+	// is never seen twice across plain and compressed files.
+	a.cmu.RLock()
+	defer a.cmu.RUnlock()
 	a.mu.Lock()
 	dir := a.set.Dir
 	a.mu.Unlock()
-	files, _ := a.files(dir)
+	files, err := a.files(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("cannot list the query archive")
+	}
 	out := []Query{}
 	for _, f := range files {
 		if q.Day != "" && f.Day != q.Day {
@@ -792,7 +888,7 @@ func searchFile(ctx context.Context, path string, gz bool, q ArchiveQuery, limit
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 64<<10)
 	for n := 0; sc.Scan(); n++ {
-		if n%4096 == 0 && ctx.Err() != nil {
+		if n&255 == 0 && ctx.Err() != nil {
 			return newest.sorted(), ctx.Err()
 		}
 		line := sc.Text()

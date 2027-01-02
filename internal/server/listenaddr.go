@@ -119,13 +119,6 @@ func withPort(addr string, port int) string {
 	return net.JoinHostPort(host, strconv.Itoa(port))
 }
 
-// listenZone returns the interface name and current index for a scoped IPv6
-// listen address (such as "[fe80::1%br0]:53"), or ("", 0) otherwise.
-func listenZone(addr string) (string, int) {
-	_, zone, ifIndex := resolveListenAddr(addr)
-	return zone, ifIndex
-}
-
 // zoneStale reports whether a scoped IPv6 listener bound at boundIdx is out
 // of date because its interface was recreated with a new index.
 func zoneStale(zone string, boundIdx int) bool {

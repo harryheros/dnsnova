@@ -98,9 +98,6 @@ func entryKey(table, key string) string { return table + "\x00" + key }
 // Lookup returns the entry for table.key, or nil.
 func (d *Document) Lookup(table, key string) *Entry { return d.index[entryKey(table, key)] }
 
-// HasTable reports whether a [table] header exists.
-func (d *Document) HasTable(name string) bool { _, ok := d.tables[name]; return ok }
-
 type parser struct {
 	src  []byte
 	pos  int

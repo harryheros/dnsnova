@@ -203,7 +203,7 @@ rrl_rate = 0
 	}
 
 	// the event log shows who changed what
-	_, m, raw = ac.do("GET", "/api/v1/events?limit=50", nil)
+	_, _, raw = ac.do("GET", "/api/v1/events?limit=50", nil)
 	for _, want := range []string{"administrator created", "settings changed user=ops keys=doq.listen", "dnsnova started"} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("events lack %q: %s", want, raw)

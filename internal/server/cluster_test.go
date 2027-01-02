@@ -253,3 +253,26 @@ func TestClusterRefusesBadConfig(t *testing.T) {
 		t.Fatalf("error kept after a good configuration: %q", c.SyncError)
 	}
 }
+
+func TestSharedSnapshotPrivateAndAtomic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, sharedFile)
+	if err := os.WriteFile(path+".tmp", []byte("leftover"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"first", "second"} {
+		if err := writeShared(dir, []byte(value)); err != nil {
+			t.Fatal(err)
+		}
+		fi, err := os.Stat(path)
+		if err != nil || fi.Mode().Perm()&0077 != 0 {
+			t.Fatalf("snapshot missing or not private: %v", err)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != value {
+			t.Fatal("snapshot replacement failed")
+		}
+	}
+	if b, err := os.ReadFile(path + ".tmp"); err != nil || string(b) != "leftover" {
+		t.Fatal("existing temporary path was reused")
+	}
+}

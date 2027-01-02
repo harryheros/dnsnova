@@ -12,15 +12,10 @@ import (
 
 const maxHostsFileBytes = 4 << 20 // 4 MiB per hosts file
 
-// ParseHostsFile parses a standard /etc/hosts-style file ("<ip> <name> [alias...]").
+// parseHostsFile parses a standard /etc/hosts-style file ("<ip> <name> [alias...]").
 // Comments starting with '#' and malformed lines or host names are skipped.
-func ParseHostsFile(r io.Reader) []LocalRecord {
-	recs, _ := parseHostsFile(r)
-	return recs
-}
-
-// parseHostsFile is ParseHostsFile that also says why it stopped early: a
-// line longer than the scanner takes ends the reading.
+// It also says why it stopped early: a line longer than the scanner takes ends
+// the reading.
 func parseHostsFile(r io.Reader) ([]LocalRecord, error) {
 	var out []LocalRecord
 	sc := bufio.NewScanner(io.LimitReader(r, maxHostsFileBytes))
@@ -64,17 +59,11 @@ func validLocalHostName(name string) bool {
 	return true
 }
 
-// LoadHostsFiles reads all existing hosts files in paths and returns their
-// combined LocalRecords. Missing or unreadable files are skipped so startup
-// succeeds before a DHCP daemon creates its first lease hosts file.
-func LoadHostsFiles(paths []string) []LocalRecord {
-	recs, _ := LoadHostsFilesReport(paths)
-	return recs
-}
-
-// LoadHostsFilesReport is LoadHostsFiles that also lists what went wrong,
-// one sentence per file, so a mistyped path or a cut-off file is reported
-// instead of silently answering nothing.
+// LoadHostsFilesReport reads all existing hosts files in paths and returns
+// their combined LocalRecords. Missing or unreadable files are skipped so
+// startup succeeds before a DHCP daemon creates its first lease hosts file. It
+// also lists what went wrong, one sentence per file, so a mistyped path or a
+// cut-off file is reported instead of silently answering nothing.
 func LoadHostsFilesReport(paths []string) (recs []LocalRecord, problems []string) {
 	for _, p := range paths {
 		fi, err := os.Stat(p)

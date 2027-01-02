@@ -36,11 +36,13 @@ type clusterState struct {
 
 	// follower
 	shared      []byte // the primary's configuration last received
-	sharedHash  string
+	sharedHash  string // active in-memory shared config hash
+	durableHash string // shared config hash durably persisted on disk
 	overrides   []string
 	lastSync    time.Time
 	syncErr     string
 	configErr   string
+	persistErr  string
 	primaryName string
 	follower    *cluster.Follower
 
@@ -102,8 +104,9 @@ func (s *Server) loadSnapshot() (*config.Snapshot, error) {
 		} else if shared, err = s.firstSync(loc); err != nil {
 			return nil, fmt.Errorf("cluster: no copy of the primary's configuration yet, and the primary (%s) could not be reached: %w", loc.primary, err)
 		}
+		h := config.HashOf(shared)
 		s.cl.mu.Lock()
-		s.cl.shared, s.cl.sharedHash = shared, config.HashOf(shared)
+		s.cl.shared, s.cl.sharedHash, s.cl.durableHash = shared, h, h
 		s.cl.mu.Unlock()
 	}
 	return s.mergeSnapshot(shared, raw)
@@ -154,11 +157,31 @@ func writeShared(dataDir string, src []byte) error {
 		return err
 	}
 	path := filepath.Join(dataDir, sharedFile)
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, src, 0o640); err != nil {
+	// A private, unique file avoids inheriting old permissions or following
+	// a leftover temporary path. Only report durability after both syncs.
+	f, err := os.CreateTemp(dataDir, ".cluster-shared-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(src); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return err
+	}
+	dir, err := os.Open(dataDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func nodeName(configured string) string {
@@ -304,11 +327,16 @@ func (s *Server) syncOnce() {
 	}
 	s.cl.syncErr, s.cl.lastSync, s.cl.primaryName = "", time.Now(), reply.Primary
 	have := s.cl.sharedHash
+	durable := s.cl.durableHash
+	pendingShared := s.cl.shared
 	s.cl.mu.Unlock()
 	if prevErr != "" {
 		s.Log.Info("cluster: in touch with the primary again", "primary", reply.Primary)
 	}
 	if reply.Config == "" || reply.Hash == have {
+		if pendingShared != nil && durable != have {
+			s.retryPersistShared(pendingShared, have)
+		}
 		return
 	}
 	if config.HashOf([]byte(reply.Config)) != reply.Hash {
@@ -316,6 +344,30 @@ func (s *Server) syncOnce() {
 		return
 	}
 	s.applyShared([]byte(reply.Config))
+}
+
+// retryPersistShared retries writing the active shared configuration to disk
+// after an earlier storage outage while keeping runtime service running.
+func (s *Server) retryPersistShared(shared []byte, hash string) {
+	st := s.state.Load()
+	if st == nil {
+		return
+	}
+	if err := writeShared(s.effectiveDataDir(st.cfg), shared); err != nil {
+		s.cl.mu.Lock()
+		if s.cl.sharedHash == hash {
+			s.cl.persistErr = "configuration active in memory but not persisted to disk: " + err.Error()
+		}
+		s.cl.mu.Unlock()
+		return
+	}
+	s.cl.mu.Lock()
+	if s.cl.sharedHash == hash {
+		s.cl.durableHash = hash
+		s.cl.persistErr = ""
+	}
+	s.cl.mu.Unlock()
+	s.Log.Info("cluster: persisted shared configuration to disk after recovery", "hash", hash[:12])
 }
 
 // applyShared applies a new configuration from the primary.
@@ -345,13 +397,21 @@ func (s *Server) applyShared(shared []byte) {
 		fail(err)
 		return
 	}
-	if err := writeShared(snap.Config.Server.DataDir, shared); err != nil {
-		s.Log.Warn("cluster: could not keep a copy of the configuration", "err", err)
+	hash := config.HashOf(shared)
+	writeErr := writeShared(s.effectiveDataDir(snap.Config), shared)
+	if writeErr != nil {
+		s.Log.Warn("cluster: could not keep a copy of the configuration", "err", writeErr)
 	}
 	s.cl.mu.Lock()
-	s.cl.shared, s.cl.sharedHash, s.cl.configErr = shared, config.HashOf(shared), ""
+	s.cl.shared, s.cl.sharedHash, s.cl.configErr = shared, hash, ""
+	if writeErr == nil {
+		s.cl.durableHash = hash
+		s.cl.persistErr = ""
+	} else {
+		s.cl.persistErr = "configuration active in memory but not persisted to disk: " + writeErr.Error()
+	}
 	s.cl.mu.Unlock()
-	s.Log.Info("cluster: configuration from the primary applied", "hash", config.HashOf(shared)[:12])
+	s.Log.Info("cluster: configuration from the primary applied", "hash", hash[:12])
 }
 
 // nodeReport describes this node for its primary (and the Nodes page).
@@ -359,9 +419,13 @@ func (s *Server) nodeReport() cluster.Report {
 	st := s.snap.Load()
 	status, _ := s.health()
 	s.cl.mu.Lock()
+	cfgErr := s.cl.configErr
+	if cfgErr == "" {
+		cfgErr = s.cl.persistErr
+	}
 	r := cluster.Report{
 		Node: s.cl.name, Region: s.cl.run.Region, Version: s.Version(), Have: s.cl.sharedHash,
-		ConfigError: s.cl.configErr, Overrides: slices.Clone(s.cl.overrides), Status: status,
+		ConfigError: cfgErr, Overrides: slices.Clone(s.cl.overrides), Status: status,
 		Uptime: int64(time.Since(s.Stats.Started).Seconds()), Interval: int64(s.cl.run.Interval / time.Second),
 	}
 	s.cl.mu.Unlock()
@@ -391,6 +455,8 @@ func (s *Server) Cluster() admin.Cluster {
 		out.ConfigHash, out.Overrides = s.cl.sharedHash, slices.Clone(s.cl.overrides)
 		if s.cl.configErr != "" {
 			out.SyncError = s.cl.configErr
+		} else if s.cl.persistErr != "" && out.SyncError == "" {
+			out.SyncError = s.cl.persistErr
 		}
 	case "primary":
 		me := admin.Node{Name: s.cl.name, Region: s.cl.run.Region, Self: true, Online: true, LastSeen: time.Now(),

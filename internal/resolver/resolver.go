@@ -123,7 +123,7 @@ type Resolver struct {
 	local   atomic.Pointer[LocalNames]
 	filter  atomic.Pointer[filter.Set]
 	cookies atomic.Pointer[cookie.Jar]
-	sem     atomic.Pointer[chan struct{}]
+	sem     globalLimiter
 	cache   *cache
 	sf      flightGroup
 	zones   zoneLimiter
@@ -188,12 +188,7 @@ func (r *Resolver) Apply(s Settings, x Exchanger) {
 	r.cache.setSize(s.CacheSize)
 	r.local.Store(s.Local)
 	if old == nil || old.UpstreamConcurrency != s.UpstreamConcurrency {
-		if s.UpstreamConcurrency > 0 {
-			ch := make(chan struct{}, s.UpstreamConcurrency)
-			r.sem.Store(&ch)
-		} else {
-			r.sem.Store(nil)
-		}
+		r.sem.setLimit(s.UpstreamConcurrency)
 	}
 }
 
@@ -635,20 +630,17 @@ func (r *Resolver) refreshAsync(s *Settings, key string, q *m.Query, e *entry, n
 // query came in with, for a client in view (private locality; 0 when off)
 // and of network cn (each client's own network sent; nil when off).
 func (r *Resolver) fetch(s *Settings, q *m.Query, view int, cn *clientNet) (*entry, error) {
-	if semp := r.sem.Load(); semp != nil {
-		sem := *semp
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		default:
-			return nil, errUpstreamBusy
-		}
+	releaseGlobal, ok := r.sem.acquire()
+	if !ok {
+		return nil, errUpstreamBusy
 	}
+	defer releaseGlobal()
 	zone := zoneOf(q.Name)
-	if !r.zones.acquire(zone, s.ZoneConcurrency) {
+	release, ok := r.zones.acquire(zone, s.ZoneConcurrency)
+	if !ok {
 		return nil, errZoneBusy
 	}
-	defer r.zones.release(zone)
+	defer release()
 
 	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
 	defer cancel()
@@ -845,6 +837,41 @@ func (r *Resolver) Janitor(ctx context.Context) {
 
 // ---- per-domain upstream concurrency ----
 
+// globalLimiter bounds total upstream fetches across concurrency limit
+// reloads without overlapping old and new slot pools.
+type globalLimiter struct {
+	mu       sync.Mutex
+	inFlight int
+	limit    int
+}
+
+func (g *globalLimiter) setLimit(limit int) {
+	g.mu.Lock()
+	g.limit = limit
+	g.mu.Unlock()
+}
+
+func (g *globalLimiter) acquire() (func(), bool) {
+	g.mu.Lock()
+	if g.limit <= 0 {
+		g.mu.Unlock()
+		return func() {}, true
+	}
+	if g.inFlight >= g.limit {
+		g.mu.Unlock()
+		return nil, false
+	}
+	g.inFlight++
+	g.mu.Unlock()
+	return func() {
+		g.mu.Lock()
+		if g.inFlight > 0 {
+			g.inFlight--
+		}
+		g.mu.Unlock()
+	}, true
+}
+
 // zoneLimiter caps concurrent upstream queries per parent domain, so a flood
 // of random subdomains of one domain cannot occupy every upstream slot.
 type zoneLimiter struct {
@@ -852,9 +879,9 @@ type zoneLimiter struct {
 	n  map[string]int
 }
 
-func (z *zoneLimiter) acquire(zone string, limit int) bool {
+func (z *zoneLimiter) acquire(zone string, limit int) (func(), bool) {
 	if limit <= 0 {
-		return true
+		return func() {}, true
 	}
 	z.mu.Lock()
 	defer z.mu.Unlock()
@@ -862,10 +889,10 @@ func (z *zoneLimiter) acquire(zone string, limit int) bool {
 		z.n = map[string]int{}
 	}
 	if z.n[zone] >= limit {
-		return false
+		return nil, false
 	}
 	z.n[zone]++
-	return true
+	return func() { z.release(zone) }, true
 }
 
 func (z *zoneLimiter) release(zone string) {

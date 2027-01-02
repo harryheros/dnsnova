@@ -29,11 +29,8 @@ import (
 	"time"
 )
 
-// Let's Encrypt directories.
-const (
-	LetsEncrypt        = "https://acme-v02.api.letsencrypt.org/directory"
-	LetsEncryptStaging = "https://acme-staging-v02.api.letsencrypt.org/directory"
-)
+// LetsEncrypt is the directory of Let's Encrypt.
+const LetsEncrypt = "https://acme-v02.api.letsencrypt.org/directory"
 
 var b64 = base64.RawURLEncoding
 

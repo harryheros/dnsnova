@@ -4,6 +4,16 @@ All notable changes are listed here. Versions follow
 [Semantic Versioning](https://semver.org/). Security fixes are marked
 **Security**.
 
+## 2.5.1 (2027-01-02)
+
+- Validate and activate settings before saving them. A failed save rolls back the running configuration. The file watcher retries failed reloads and detects edits that preserve size and timestamp.
+- Retry saving a follower’s configuration after a disk error. Use private temporary files and sync the snapshot and directory before reporting a successful save.
+- Rebind IPv6 listeners after interface replacement without a manual reload. A data directory change takes effect on restart.
+- Report incomplete archive cleanup and distinguish expired records from dropped writes. Limit concurrent searches and stop work when a request is cancelled.
+- Keep the upstream concurrency limit in effect during reloads. Improve group loading and zone accounting.
+- Reject invalid numeric input in the editor, guard unsaved changes and clear stale results when live capture stops.
+- Replace a DNS over HTTPS upstream connection that no longer answers, for example after the internet line gets a new address. Names could stop resolving for a minute or longer.
+
 ## 2.5.0 (2026-12-28)
 
 **IPv6 link-local clients, per-interface groups, local-only domains, and

@@ -35,9 +35,20 @@ type groupNet struct {
 // NewGroups returns an empty set.
 func NewGroups() *Groups { return &Groups{links: make(map[string]*Group)} }
 
-// Add puts the clients on p in g.
+// Add puts the clients on p in g and keeps networks ordered narrowest first.
 func (gs *Groups) Add(p netip.Prefix, g *Group) {
 	gs.nets = append(gs.nets, groupNet{p.Masked(), g})
+	gs.Sort()
+}
+
+// AddUnsorted appends p without sorting; call Sort once after adding a batch.
+func (gs *Groups) AddUnsorted(p netip.Prefix, g *Group) {
+	gs.nets = append(gs.nets, groupNet{p.Masked(), g})
+}
+
+// Sort orders added networks narrowest first while preserving input order for
+// equal prefix lengths.
+func (gs *Groups) Sort() {
 	slices.SortStableFunc(gs.nets, func(a, b groupNet) int { return b.p.Bits() - a.p.Bits() })
 }
 
